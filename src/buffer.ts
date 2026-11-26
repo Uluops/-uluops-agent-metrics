@@ -40,16 +40,20 @@ export interface BufferEntry {
    * Absent on rows captured before v0.8.0 and on any agent whose prompt lacked
    * a [run:token] tag (same absence semantics as agent_name). This is a
    * buffer-QUERY key only (drives the --run filter); it is deliberately NOT
-   * forwarded into the -f tracker output / save_run agents[] payload, whose
-   * schema is strict (additionalProperties:false). See ADR-0004.
+   * forwarded into the -f tracker output / save_run agents[] payload: ops-mcp's
+   * agents[] schema is a plain z.object(), which would STRIP it with a 201, so
+   * forwarding it records nothing. See ADR-0004. *(Until 2026-11-26 this said
+   * the schema was strict and the key would be rejected; it never was.
+   * effectiveness-analytics checklist P3-4.)*
    */
   run_id?: string;
   /**
    * The agent definition that ran (checklist X4-1): captured at SubagentStart and
    * confirmed at SubagentStop. Absent on entries captured before v0.12.0, and when the
    * definition could not be named — then `definition_unresolved` says why. Only
-   * `definition.version` reaches `-f tracker` output (save_run's agents[] schema is
-   * strict and has no hash field); sha256 and path stay here as evidence (b0b4ca87).
+   * `definition.version` reaches `-f tracker` output (save_run's agents[] schema has no
+   * hash field and strips undeclared keys with a 201); sha256 and path stay here as
+   * evidence (b0b4ca87).
    */
   definition?: BufferDefinition;
   definition_unresolved?: string;
@@ -1054,8 +1058,10 @@ export interface TrackerAgentFormat {
  * the full cache token breakdown.
  *
  * NOTE (ADR-0004): run_id is DELIBERATELY NOT mapped here. The save_run
- * agents[] schema is strict (additionalProperties:false); an extra run_id key
- * spliced verbatim into agents[] would be rejected at save time. run_id is a
+ * agents[] schema (ops-mcp) is a plain z.object(): an extra run_id key spliced
+ * verbatim into agents[] would be STRIPPED with a 201, not rejected, so it would
+ * reach nothing. *(This said "strict … rejected" until 2026-11-26; checklist
+ * P3-4.)* run_id is a
  * buffer-query key (drives --run selection); once the rows are selected they
  * splice by agent_id exactly as before. Do NOT add run_id to TrackerAgentFormat
  * or to this map — the -f json output already surfaces it for inspection.
@@ -1146,7 +1152,7 @@ export function isLegacyClaudeCount(e: BufferEntry): boolean {
  * clean (review run #11: the per-response counters were visible only in `agent-metrics
  * status`, which nobody runs before `save_run`). Call on the entries AFTER the refresh:
  * - a legacy Claude entry still carries the per-line (~2x) figures, typically because its
- *   transcript is gone. The tracker row cannot be marked (strict `agents[]` schema), so this
+ *   transcript is gone. The tracker row cannot be marked (`agents[]` declares no such field and strips one), so this
  *   is the only place the inflation can be seen before it is saved;
  * - a non-zero `usage_regressions` means a later repeat of a response was lower than an earlier
  *   one. Last-wins may then undercount, and the counting rule needs review.
