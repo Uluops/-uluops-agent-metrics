@@ -1,6 +1,6 @@
 {
   "name": "@uluops/agent-metrics",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "type": "module",
   "description": "Extract accurate metrics from Claude Code and Codex agent session files",
   "repository": {
@@ -19,7 +19,7 @@
     "agent-metrics": "dist/cli.js"
   },
   "scripts": {
-    "build": "npm run clean && tsc && chmod +x dist/cli.js",
+    "build": "npm run clean && tsc && npm run bundle:sdk-core && chmod +x dist/cli.js",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
     "test": "tsc -p tsconfig.test.json && node --test 'dist/*.test.js' 'dist/**/*.test.js'",
@@ -28,7 +28,9 @@
     "check:readme-exports": "node scripts/check-readme-exports.mjs",
     "clean": "rm -rf dist",
     "check:pack": "node scripts/check-pack.mjs",
-    "prepublishOnly": "npm test && npm run build && npm run check:pack"
+    "prepublishOnly": "npm test && npm run build && npm run check:pack && npm run check:installed-shape && node scripts/check-installed-shape.mjs --control",
+    "bundle:sdk-core": "esbuild src/sdk-core-artifacts.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/sdk-core-artifacts.js --allow-overwrite --log-level=warning",
+    "check:installed-shape": "node scripts/check-installed-shape.mjs"
   },
   "keywords": [
     "claude",
@@ -45,10 +47,12 @@
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
+    "@uluops/sdk-core": "0.21.1",
+    "esbuild": "0.25.12",
     "typescript": "^5.0.0"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.3.0"
   },
   "files": [
     "dist/**/*.js",

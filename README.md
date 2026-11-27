@@ -35,7 +35,7 @@ a guarantee that every failed operation was observed.
 
 ## Prerequisites
 
-- **Node.js 18+** — Required for ESM support
+- **Node.js 20.3+** — Required for ESM support, and by the bundled `@uluops/sdk-core` artifact functions (v0.14.0)
 - **At least one supported harness:**
   - **Claude Code** — agent session files in `~/.claude/projects/`
   - **Codex** — optional; subagent rollouts in `~/.codex/sessions/` or `$CODEX_HOME/sessions/`
@@ -57,7 +57,7 @@ agent-metrics list
 
 ### Via UluOps Setup
 
-If you use [`@uluops/setup`](https://www.npmjs.com/package/@uluops/setup), agent-metrics is installed automatically with the SubagentStop hook pre-configured:
+If you use [`@uluops/setup`](https://www.npmjs.com/package/@uluops/setup), agent-metrics is installed automatically with its hooks pre-configured (`SubagentStop`, `SubagentStart`, and from agent-metrics 0.14.0 `PreToolUse` on the Agent tool):
 
 ```bash
 npx @uluops/setup
@@ -340,8 +340,13 @@ whenever the definition could not be named — never guessed — whenever the en
 reported under a different name than the definition's own, and when the label is
 longer than 50 characters (`save_run` rejects the whole call on an over-long value, and
 a truncated label would name a version that does not exist). The content hash and
-path stay in the buffer: `save_run`'s `agents[]` schema is strict and has no field
-for them.
+path stay in the buffer: `save_run`'s `agents[]` schema has no field for them and
+strips undeclared keys with a 201, so sending them would record nothing.
+
+`artifacts` (v0.14.0) is what the instance reviewed, present only when its prompt
+carried `[target:<kind>:<path>]` tags (see [Artifact capture](#artifact-capture-target-tags-v0140)).
+Each object is sdk-core's declaration, exactly as `ulu artifact describe` prints it,
+hashed before the agent started.
 
 ## Token Calculations
 
@@ -363,7 +368,7 @@ From 0.13.0 the Claude extractor folds usage per response:
 - **A malformed or partial repeat never erases a good one.** A repeat's field that is missing or not a finite number keeps the value from the response's earlier lines, and a `usage` that is not an object is ignored. Under last-wins, a bad final line would otherwise zero the whole response.
 - **Not deduplicated:** tool counts, tool breakdown, error count, model and timestamps. Each block appears on exactly one line.
 - **`execution.message_count`** is distinct assistant responses plus user and `tool_result` lines. `execution.line_count` is the raw line count (what `message_count` meant before 0.13.0).
-- **`tokens.counting: "per-response"`** marks figures counted this way. A Claude Code entry without it was counted per line. (Codex entries never carry it and were never inflated.) Buffer entries are re-extracted from their transcript by `buffer list -f tracker` / `buffer session -f tracker` while the transcript exists. An entry whose transcript is gone keeps its old figures, because nothing remains to recount it from. Those two commands name every such entry on stderr, and they also warn when a re-extraction fails and falls back to the stored capture. **Only `-f tracker` re-extracts**: `-f json`, the table views and `report` show the stored capture, so a legacy entry can read about 2× higher there than in the tracker output. The marker is not sent in `-f tracker` output: the tracker's `agents[]` schema is strict, so tracker rows saved before and after the upgrade cannot be told apart row by row.
+- **`tokens.counting: "per-response"`** marks figures counted this way. A Claude Code entry without it was counted per line. (Codex entries never carry it and were never inflated.) Buffer entries are re-extracted from their transcript by `buffer list -f tracker` / `buffer session -f tracker` while the transcript exists. An entry whose transcript is gone keeps its old figures, because nothing remains to recount it from. Those two commands name every such entry on stderr, and they also warn when a re-extraction fails and falls back to the stored capture. **Only `-f tracker` re-extracts**: `-f json`, the table views and `report` show the stored capture, so a legacy entry can read about 2× higher there than in the tracker output. The marker is not sent in `-f tracker` output: the tracker's `agents[]` schema has no field for it (an undeclared key is stripped with a 201), so tracker rows saved before and after the upgrade cannot be told apart row by row.
 
 Codex extraction is unaffected: it reads the session's cumulative usage snapshot and never sums lines.
 
@@ -510,7 +515,7 @@ try {
 
 // Append with a run token so a later queryBuffer({ runId }) / `buffer list --run`
 // collects exactly this run's agents (v0.8.0). run_id is a query key only —
-// it is NOT emitted into -f tracker output (the tracker schema is strict).
+// it is NOT emitted into -f tracker output (the tracker schema would strip it).
 appendToBuffer(metrics, {
   agentName: 'code-validator',
   runId: 'my-project-ship-31948701-01',
@@ -883,10 +888,29 @@ Then add the hook to `~/.claude/settings.json` with the matching absolute path:
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /opt/homebrew/lib/node_modules/@uluops/agent-metrics/dist/hook.js",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }
 ```
+
+`PreToolUse` (v0.14.0) declares the `[target:]` artifacts in an Agent call's prompt before
+the subagent starts (see [Artifact capture](#artifact-capture-target-tags-v0140)). Keep the
+`matcher`: without it the hook runs on every tool call. It prints nothing on this event.
+**Do not register it for agent-metrics before 0.14.0**, which answers every event other
+than `SubagentStart` with `{"decision":"approve"}`; on `PreToolUse` that permits the call
+without your permission prompt.
 
 `SubagentStart` (v0.12.0) runs the same script, which dispatches on `hook_event_name`;
 it records the definition each subagent was spawned with (see
@@ -927,6 +951,50 @@ no agent name, and how many are still spilled.
 **Limit.** The version label is what the file says. A definition edited and reinstalled
 without a version bump still reports the old label; the sha256 in the buffer is the
 evidence for a later content comparison.
+
+### Artifact capture: `[target:]` tags (v0.14.0)
+
+An orchestrator that saves a run by hand (`save_run` through ops-mcp) names what each agent
+reviews with a tag in the agent's prompt, beside `[run:<token>]`:
+
+```text
+Review the spec. [run:my-project-review-31948701-01] [target:spec:specs/foo-spec-v0_2_0.md]
+```
+
+`<kind>` is one of `spec plan code test docs design definition data config analysis`;
+`<path>` is a file or directory, absolute or relative to the session's working directory,
+and runs to the closing `]`. Several tags are allowed (up to 50).
+
+- **At `PreToolUse` on the Agent tool**, before the subagent exists, the hook declares each
+  tag with `@uluops/sdk-core`'s `describeArtifact`: canonical `repo`, repo-relative `path`,
+  the `hash` of the content at that moment, and `revisionOf` from the versioned-filename
+  convention. It records them in `~/.claude/agent-metrics-targets.jsonl`, keyed by the
+  call's `tool_use_id`.
+- **At `SubagentStop`** it reads the subagent's `meta.json` (beside its transcript), whose
+  `toolUseId` names the spawning call, and attaches that record's artifacts to the buffer
+  entry. `-f tracker` emits them as the agent entry's `artifacts`.
+
+The hash is the revision **at spawn** (effectiveness-analytics D15, D67): an edit to the
+target while the agent runs does not reach it. Why `PreToolUse` and not `SubagentStart`:
+Claude Code 2.1.316 sends `SubagentStart` no `tool_use_id`, and writes the subagent's
+transcript only after that hook returns, so no spawn-time hook but `PreToolUse` can read
+the prompt.
+
+| Situation | Result |
+|---|---|
+| tag joined | the artifact, with its spawn `hash` |
+| target missing or unreadable at spawn | the artifact, `hash: null`, `hashError` from sdk-core |
+| no `meta.json`, no `toolUseId` in it, or no `PreToolUse` record (hook not installed) | the artifact, `hash: null`, `hashError: "not hashed at spawn: <cause>"`; never hashed at stop |
+| an unknown `<kind>`, or a path sdk-core cannot place in a repository | no artifact; the cause is in `target_errors` |
+
+Everything in the last three rows is also printed as a warning by `buffer list -f tracker`.
+A tag that fails never costs the token capture.
+
+**Limits.** `meta.json` is undocumented Claude Code state; if a later version drops it, every
+row takes the third case above, visibly. Install shape: `@uluops/setup` copies `dist/`
+without `node_modules`, so `npm run build` bundles sdk-core's artifact functions into
+`dist/sdk-core-artifacts.js`, and `npm run check:installed-shape` proves the copied hook
+declares a tag (its `--control` proves an unbundled copy fails).
 
 To enable it, add `SubagentStart` beside `SubagentStop`, with the same command (the hook
 dispatches on `hook_event_name`):
@@ -994,7 +1062,7 @@ digit permitted). A convenient scheme is
 chars of the Claude Code session id — e.g. `my-project-ship-31948701-01`.
 
 `run_id` is a **query key only** — it is deliberately *not* emitted in
-`-f tracker` output (the tracker `save_run agents[]` schema is strict), but it
+`-f tracker` output (the tracker `save_run agents[]` schema has no field for it and would strip it with a 201), but it
 *is* visible in `-f json`. See `docs/decisions/0004-run-scoped-attribution.md`
 for the full rationale.
 

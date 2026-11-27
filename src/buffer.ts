@@ -57,6 +57,33 @@ export interface BufferEntry {
    */
   definition?: BufferDefinition;
   definition_unresolved?: string;
+  /**
+   * What this instance reviewed, from `[target:<kind>:<path>]` tags in its prompt
+   * (effectiveness-analytics D40, D67; v0.14.0): declared by sdk-core at PreToolUse,
+   * before the agent started, and joined at SubagentStop. Emitted by `-f tracker` as the
+   * agent entry's `artifacts`. Absent when the prompt carried no tag.
+   */
+  artifacts?: TargetArtifact[];
+  /** Why a tag produced no hash or no artifact (shown as `-f tracker` warnings). */
+  target_errors?: string[];
+}
+
+/**
+ * One artifact declaration, in the API's camelCase, exactly as sdk-core's
+ * `describeArtifact` (and `ulu artifact describe`) produces it. Declared here rather
+ * than imported so this package's public types do not depend on sdk-core, which is
+ * bundled, not installed (`sdk-core-artifacts.ts`).
+ */
+export interface TargetArtifact {
+  kind: string;
+  kindSource: 'caller' | 'harness' | 'model';
+  repo: string;
+  path: string;
+  hash?: string | null;
+  hashError?: string | null;
+  revisionOf?: string | null;
+  revisionOfSource?: 'caller' | 'convention' | null;
+  role: 'primary' | 'context' | 'modified';
 }
 
 /** See {@link BufferEntry.definition}. */
@@ -298,6 +325,9 @@ export interface AppendOptions {
   /** The definition that ran (X4-1), or why it could not be named. */
   definition?: BufferDefinition;
   definitionUnresolved?: string;
+  /** Hand-path artifacts (D67), from targets.ts `artifactsAtStop`. */
+  artifacts?: TargetArtifact[];
+  targetErrors?: string[];
 }
 
 /**
@@ -333,6 +363,8 @@ export function appendToBuffer(
     run_id: options.runId,   // undefined when absent → omitted from JSON
     definition: options.definition,
     definition_unresolved: options.definitionUnresolved,
+    ...(options.artifacts && options.artifacts.length > 0 ? { artifacts: options.artifacts } : {}),
+    ...(options.targetErrors && options.targetErrors.length > 0 ? { target_errors: options.targetErrors } : {}),
   };
 
   // Acquire lock for safe concurrent access
@@ -1049,6 +1081,8 @@ export interface TrackerAgentFormat {
   duration_ms: number;
   /** The version of the definition that ran (v0.12.0, X4-2); omitted when it could not be named. */
   definition_version?: string;
+  /** This instance's artifacts from `[target:]` tags (v0.14.0, D67); omitted when none. */
+  artifacts?: TargetArtifact[];
 }
 
 /**
@@ -1099,6 +1133,7 @@ export function entriesToTrackerFormat(entries: BufferEntry[]): TrackerAgentForm
     },
     duration_ms: e.metrics.duration_ms,
     ...(definitionVersion !== undefined ? { definition_version: definitionVersion } : {}),
+    ...(e.artifacts && e.artifacts.length > 0 ? { artifacts: e.artifacts } : {}),
   };
   });
 }
@@ -1166,6 +1201,7 @@ export function trackerSpliceWarnings(entries: readonly BufferEntry[]): string[]
   for (const e of entries) {
     const r = num(e.metrics.execution.usage_regressions);
     if (r > 0) out.push(`Warning: ${e.agent_id}: ${String(r)} response(s) had a later usage repeat lower than an earlier one; the last-wins count may be low. Review the counting rule (agent-metrics README, "Each API response is counted once").`);
+    for (const t of e.target_errors ?? []) out.push(`Warning: ${e.agent_id}: ${t}`);
   }
   return out;
 }

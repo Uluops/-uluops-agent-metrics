@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-11-27
+
+### Added
+
+- **Artifact capture from `[target:<kind>:<path>]` tags** (effectiveness-analytics spec D40, D67; checklist P4-4). A hand-saved review now records what each agent reviewed, at the revision it started on. The hook declares each tag on **`PreToolUse` for the Agent tool**, before the subagent exists, with `@uluops/sdk-core`'s `describeArtifact` (canonical `repo`, repo-relative `path`, spawn `hash`, convention `revisionOf`), records it by `tool_use_id` in `~/.claude/agent-metrics-targets.jsonl`, and joins it at `SubagentStop` through the subagent's `meta.json` (`toolUseId`). `buffer list -f tracker` emits the result as the agent entry's `artifacts`, which ops-mcp ≥ 0.36.0 accepts. README: "Artifact capture".
+  - *Why `PreToolUse`:* a probe on Claude Code 2.1.316 (specs repo, `effectiveness-analytics-evidence/2026-11-27-p4-4-hook-probe/`) found that `SubagentStart` carries no `tool_use_id` and that the subagent's transcript does not exist until that hook returns, so neither can read the prompt at spawn. `PreToolUse` carried the prompt and the id on 4 of 4 spawns.
+  - A tag that did not join (no `meta.json`, no record) is still emitted, with `hash: null` and a `hashError` naming the cause. **It is never hashed at stop**, where an edit made during the run would look like the spawn revision. Unknown kinds and paths outside any repository produce no artifact; their causes are kept as `target_errors` and printed by `-f tracker`.
+  - **Depends on undocumented Claude Code state** (`subagents/agent-<id>.meta.json`). If a later version drops it, every hand-path artifact carries the `hashError` above: visible, not silent.
+- **`npm run check:installed-shape`** (in `prepublishOnly`, with `--control`): runs the hook from a copy of `dist/` with no `node_modules`, as `@uluops/setup` installs it, and requires a hashed artifact.
+
+### Changed
+
+- **First `@uluops/*` code in the package, bundled rather than installed.** sdk-core's artifact functions are the one implementation every writer must share (D57). `@uluops/setup` copies `dist/*.js` without `node_modules`, so a plain import would not resolve in an installed hook. `npm run build` bundles `@uluops/sdk-core/artifacts` (Node built-ins only) into `dist/sdk-core-artifacts.js` with esbuild, and `@uluops/sdk-core` is an exact-pinned **devDependency** (0.21.1, which fixes symlinked targets). Updating sdk-core therefore means bumping that pin and releasing agent-metrics. The import is lazy, so a broken bundle costs only target capture, never the token capture. *Rejected:* a runtime dependency (setup would have to install `node_modules` into `~/.claude/tools/`), and reimplementing the hash (D57 forbids a second implementation).
+- **`engines.node` is `>=20.3.0`** (was `>=18.0.0`), sdk-core's floor, which the bundled code inherits. Node 18 and 20 are both past end of life.
+- **The hook prints nothing on `PreToolUse`, including when the payload fails to parse.** Every other event still prints `{"decision":"approve"}` as before. On `PreToolUse` that output would permit the call and skip the user's permission prompt. Do not register the `PreToolUse` hook for an older agent-metrics: 0.13.1 prints the approve decision there.
+
+### Fixed
+
+- **Docs: four statements that `save_run`'s `agents[]` schema is "strict"** (README Tracker Format, the per-response marker, the `run_id` notes) now say what it does: it strips undeclared keys with a 201. The comments were corrected in 0.13.1's P3-4 pass. These README copies were missed.
+- **`HookInput.tool_use_id`** was documented as "SubagentStart only". The probe found that SubagentStart never sends it; it is now read from `PreToolUse`.
+
 ## [0.13.1] - 2026-11-18
 
 0.13.0 was validated on a local registry only and never published to npm. Upgrading from 0.12.1, read the 0.13.0 entry below as well: this release carries it.

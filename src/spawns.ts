@@ -33,12 +33,20 @@ export function defaultSpawnPath(): string {
   return path.join(os.homedir(), '.claude', 'agent-metrics-spawns.jsonl');
 }
 
-function prune(file: string, nowMs: number): void {
+/**
+ * Drop lines older than `ttlMs` (by the numeric field `tsField`) once `file` passes
+ * `pruneBytes`. Shared by the spawn manifest and the target manifest (targets.ts).
+ * Call with the file's lock held.
+ */
+export function pruneJsonl(file: string, nowMs: number, ttlMs: number, pruneBytes: number, tsField: string): void {
   let stat: fs.Stats;
   try { stat = fs.statSync(file); } catch { return; }
-  if (stat.size < SPAWN_PRUNE_BYTES) return;
+  if (stat.size < pruneBytes) return;
   const keep = fs.readFileSync(file, 'utf8').split('\n').filter(line => {
-    try { return nowMs - (JSON.parse(line) as SpawnRecord).spawned_at_ms < SPAWN_TTL_MS; } catch { return false; }
+    try {
+      const ts = (JSON.parse(line) as Record<string, unknown>)[tsField];
+      return typeof ts === 'number' && nowMs - ts < ttlMs;
+    } catch { return false; }
   });
   // Temp file + rename: findSpawn reads without the lock, and a truncate-then-write would
   // let a concurrent stop read an empty manifest and fall back to a stop-time capture.
@@ -53,7 +61,7 @@ export function recordSpawn(record: SpawnRecord, file: string = defaultSpawnPath
   const lockPath = file + '.lock';
   if (!acquireLock(lockPath, lockTimeoutMs)) return false;
   try {
-    prune(file, record.spawned_at_ms);
+    pruneJsonl(file, record.spawned_at_ms, SPAWN_TTL_MS, SPAWN_PRUNE_BYTES, 'spawned_at_ms');
     fs.appendFileSync(file, JSON.stringify(record) + '\n', { mode: 0o600 });
     return true;
   } finally {

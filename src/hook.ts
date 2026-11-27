@@ -32,6 +32,7 @@ import { confirmAtStop, defaultDefinitionDirs, resolveDefinition, type Definitio
 import { defaultSpawnPath, findSpawn, recordSpawn } from './spawns.js';
 import type { BufferDefinition } from './buffer.js';
 import { readJsonlLines } from './jsonl.js';
+import { artifactsAtStop, handlePreToolUse } from './targets.js';
 
 interface HookInput {
   session_id: string;
@@ -47,8 +48,15 @@ interface HookInput {
   agent_type?: string;
   cwd: string;
   hook_event_name?: string;
-  /** SubagentStart only: the spawning tool call. */
+  /**
+   * PreToolUse only: the tool call's id (D67). *(Until 0.14.0 this said "SubagentStart
+   * only"; the 2026-11-27 probe found SubagentStart never sends it, Claude Code 2.1.316.)*
+   */
   tool_use_id?: string;
+  /** PreToolUse only: the tool being called (`Agent`, formerly `Task`). */
+  tool_name?: string;
+  /** PreToolUse on the Agent tool: the subagent's prompt, which carries any `[target:]` tags. */
+  prompt?: string;
   permission_mode?: string;
   stop_hook_active?: boolean;
 }
@@ -80,6 +88,9 @@ export function parseHookInput(parsed: unknown): Partial<HookInput> {
   if (typeof obj.agent_id === 'string') result.agent_id = obj.agent_id;
   if (typeof obj.hook_event_name === 'string') result.hook_event_name = obj.hook_event_name;
   if (typeof obj.tool_use_id === 'string') result.tool_use_id = obj.tool_use_id;
+  if (typeof obj.tool_name === 'string') result.tool_name = sanitizeLineSafe(obj.tool_name);
+  const toolInput = obj.tool_input as Record<string, unknown> | undefined;
+  if (toolInput && typeof toolInput === 'object' && typeof toolInput.prompt === 'string') result.prompt = toolInput.prompt;
   if (typeof obj.agent_type === 'string') {
     // Strip control characters (including newlines that would split JSONL lines)
     // and cap length before persisting to the buffer.
@@ -410,6 +421,7 @@ export async function handleHook(
     appendToBuffer?: typeof appendToBuffer;
     definitionDirs?: DefinitionDir[];
     spawnFile?: string;
+    targetFile?: string;
     waitForStable?: typeof waitForStableFile;
   } = {}
 ): Promise<HookOutput> {
@@ -505,6 +517,12 @@ export async function handleHook(
     const rawRunId = firstMsg ? extractRunTag(firstMsg) : null;
     const runId = rawRunId ? sanitizeLineSafe(rawRunId) : null;
 
+    // D67: artifacts hashed at PreToolUse, joined through the subagent's meta.json.
+    const targets = await artifactsAtStop(
+      { firstMessage: firstMsg, agentTranscriptPath: realPath, agentId, cwd: input.cwd },
+      { targetFile: deps.targetFile },
+    );
+
     // Write to buffer. A null return means appendToBuffer skipped the write
     // under lock contention (buffer.ts already wrote its own "Could not
     // acquire lock … skipping" warning) — do not follow it with a
@@ -520,6 +538,8 @@ export async function handleHook(
       source: 'hook',
       definition: captured.definition,
       definitionUnresolved: captured.definitionUnresolved,
+      artifacts: targets.artifacts,
+      targetErrors: targets.targetErrors,
     });
 
     if (appended !== null) {
@@ -633,9 +653,10 @@ export async function readStdin(
  * Main entry point
  */
 async function main(): Promise<void> {
+  let inputData = '';
   try {
     // Read input from stdin
-    const inputData = await readStdin();
+    inputData = await readStdin();
     const parsed: unknown = JSON.parse(inputData || '{}');
 
     // Log payload key names (keys only, never values) so the actually-delivered
@@ -653,6 +674,14 @@ async function main(): Promise<void> {
       return;
     }
 
+    // PreToolUse (D67): hash [target:] tags before the subagent starts. Print NOTHING:
+    // the {"decision":"approve"} written below for SubagentStop would, on PreToolUse,
+    // permit the call and skip the user's permission prompt.
+    if (input.hook_event_name === 'PreToolUse') {
+      await handlePreToolUse(input);
+      return;
+    }
+
     // Handle the hook
     const output = await handleHook(input);
 
@@ -662,7 +691,9 @@ async function main(): Promise<void> {
     // On any error, approve to not block the agent - format consistently
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.error(`[agent-metrics] Hook error: ${errorMessage}`);
-    console.log(JSON.stringify({ decision: 'approve' }));
+    // Never on PreToolUse, even when its payload failed to parse: there an approve
+    // decision permits the tool call without the user's permission prompt (D67).
+    if (!inputData.includes('PreToolUse')) console.log(JSON.stringify({ decision: 'approve' }));
   }
 }
 
