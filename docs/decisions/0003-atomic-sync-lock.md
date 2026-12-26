@@ -113,3 +113,13 @@ if lock contention becomes a real bottleneck.
   implemented in terms of `removeWhere`
 - ADR-0002 — JSONL append-only buffer format
 - Issue `STR-INV/I` (`Sync locking classified INTENTIONAL — most documented decision in package`)
+
+## Amendment, 2026-12-26 (records the 0.12.0 spill path)
+
+Alternative F was rejected as the *normal* write path, and still is. Since 0.12.0 its mechanism
+is used for one case: when the lock cannot be acquired within `maxWaitMs`, `appendToBuffer`
+writes the entry to its own file under `<buffer>.spill/` instead of skipping it, which lost the
+agent's tokens. The costs named under F apply to that path: `readBuffer` merges spilled entries,
+and the next locked append or rewrite drains them into the buffer, claiming each file by rename
+first so that a failed delete cannot append it twice. The buffer file is still never appended
+without the lock.

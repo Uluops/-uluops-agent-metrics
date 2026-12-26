@@ -9,15 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.15.0] - 2026-12-26
 
+Besides the tag rule, this release resolves the consumer-validate review of it (tracker run #25). Entries marked **exit code** or **output** can affect a script.
+
+### Added
+
+- **`extract -f tracker` emits the buffer entry's `artifacts`** and prints the warnings `buffer list -f tracker` prints. It dropped both silently. `toTrackerFormat` takes the artifacts as an optional fourth argument.
+- **A target with no hash is a stderr warning** on every `-f tracker` command. A file missing when the agent started was marked only inside the JSON, although the README promised a warning.
+- **`extract`, `find` and `compare` warn when `-p` did not decide the match.** They search that project first and then every project, and returned an agent from another one without saying so. The search is unchanged: ids are unique, so refusing the match would only hide it.
+- `LICENSE` (MIT, as `package.json` already declared), and a contents list in the README.
+
 ### Changed
 
 - **`[agent:]`, `[run:]` and `[target:]` are read only from the prompt's first non-blank line** (tracker 104a3407). The whole prompt was searched before, so a tag quoted in an argument value, a finding or a pasted report counted as the caller's own. **What breaks:** a prompt that puts a tag on a later line loses it, with no error. Move the tag to the first line; `reconcile --run` reports a missing `[run:]`.
   - *Measured* by replaying 0.14.0 and this version over all 5,417 retained subagent transcripts (2026-12-26). The 2,334 Agent-tool agents read the same. Of the 3,083 Workflow-tool agents, 45 lose a `run_id` they had only because their prompt quoted another agent's report, 358 gain their tags (below), and the rest read the same. Buffer rows already written are not changed.
   - *Rejected:* reading only a run of tags at the very start. Hand-written prompts, this README's example included, put the tags after a sentence.
-- **`getFirstUserMessageContent` returns block content as text**, one block per line. It returned JSON, where a line break is `\n` and the whole prompt reads as one line.
+- **`reconcile` exits 2 on every usage error (exit code).** Commander's own errors (unknown option, missing value) exited 1, which in this command means an agent was lost. Now also refused with 2: an `--expect` that is not all digits (`3o` and `3.9` were read as 3, so a mistyped count could pass), a `--run` value the hook could never have stored, and an unknown `-f` format.
+- **`buffer list` and `buffer session` refuse an unknown `-f` format**, and `buffer list` a malformed `--run`, with exit 1 **(exit code)**. The first printed the table, the second `[]`.
+- **Batch `extract` exits 1 if any id was missing (exit code).** What was found is still printed. It exited 0 unless every id was missing.
+- **`report --current` shows the session it is run in**, from `CLAUDE_CODE_SESSION_ID`, and prints which session that is **(output)**. It took the last entry in the buffer, which can belong to another session or project. Outside Claude Code it uses the newest capture.
+- **A nameless agent shows its project as `(project)` in every table (output).** It read as an agent named after the directory in some tables, and as `unknown` in another.
+- **`buffer status` labels (output):** `Valid entries` is now `Unexpired entries`; `Unique agents`, always the same number, is gone. `buffer clear` counts "buffer lines", since one agent can have several. The library's `BufferStats` fields are unchanged.
+- **Library functions throw a `TypeError` naming the function and argument** when one is missing or has the wrong type. They failed deep inside with "Cannot read properties of undefined", or treated an unknown `provider` as Claude.
+- `./install.sh` leaves the hook copy alone when `@uluops/setup` has pinned it. Replacing it stopped capture with a pin mismatch.
 
 ### Fixed
 
+- **The hook could approve an Agent call by accident.** It printed `{"decision":"approve"}` for any payload it could not read, and on `PreToolUse` that skips the user's permission prompt. A prompt over 1 MiB, or stdin arriving after the idle timeout, was enough. It now prints a decision only for a payload it parsed as `SubagentStop`. This corrects the 0.14.0 entry, which said nothing is printed when the payload fails to parse: that did not hold for oversized, late or cut-off input.
+- **README: the `chmod` command under Persistence removed the execute bit from the spill directory**, so entries spilled under lock contention could not be written, and it missed the log. If you ran the old command, run the new one.
+- **README and `examples`: tracker rows go to `save_run`, not `update_run`**, which drops `tokens` and `definition_version`. The caller must add `decision`.
+- README, ADRs and doc comments corrected against the code: the `PreToolUse` hook in the setup steps, full-length ids in examples, token samples that add up, `appendToBuffer`'s spill, and the tag rule in ADR-0001. ADR-0003 and ADR-0004 carry dated amendments.
 - **Workflow-tool agents whose task arrives in the second message had no `agent_name` tag or `run_id`.** Claude Code can relay the user's request first and send the computed task after it. The hook read only the relay. It now reads the task, and never takes a tag from the relayed request.
 
 ## [0.14.0] - 2026-11-27
@@ -247,22 +267,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `0a05e8be`.
 
 - **Opportunistic buffer GC was never throttled on the SubagentStop hook
-  path.** `appendToBuffer`'s GC gate was a module-level `lastGcAt`
-  timestamp, and the hook is a fresh process per invocation — so the "at
-  most once per `GC_INTERVAL_MS`" guarantee held only for long-lived
-  same-process callers (e.g. a CLI session) and never for the hook, which
-  is the dominant writer. Every SubagentStop firing paid an extra lock
-  acquisition plus a full buffer read+parse, which under parallel workflow
-  bursts is exactly the pathway that makes `appendToBuffer` fail closed and
-  silently drop a metric (`buffer.ts:265-277`). Replaced with the
-  cross-process `.gc` sidecar marker described above (see Added). Two
-  existing tests that encoded the old process-scoped assumption
+  path.** See the GC-throttle sidecar marker under Added above. The cost was an
+  extra lock acquisition plus a full buffer read+parse on every SubagentStop,
+  which under parallel workflow bursts is the path that makes `appendToBuffer`
+  fail closed and silently drop a metric (`buffer.ts:265-277`); only
+  long-lived same-process callers (e.g. a CLI session) were ever throttled.
+  Two tests that encoded the process-scoped assumption were reworked
   (`buffer.test.ts`: the `issue 33fa21ff` "MUST run first" ordering
-  constraint, and "should run opportunistically on append", which
-  previously called `cleanupExpired()` directly rather than exercising the
-  in-append trigger) were reworked to match; a new cross-process regression
-  test spawns a second Node process appending to the same buffer within
-  `GC_INTERVAL_MS` and asserts it does not re-run GC.
+  constraint, and "should run opportunistically on append", which had called
+  `cleanupExpired()` directly instead of exercising the in-append trigger),
+  and a cross-process regression test spawns a second Node process appending
+  within `GC_INTERVAL_MS` and asserts it does not re-run GC.
 - **An unparseable `expires_at` made a buffer entry immortal.**
   `isExpired` compared `new Date(entry.expires_at)` directly; an
   unparseable value produces `Invalid Date`, and every relational
@@ -615,78 +630,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Provenance
 
-- Iteration 1: eight fixes, produced and verified by the `issue-remediation`
-  pipeline (tracker `agent-metrics`), each with a regression test proven to
-  fail against the pre-fix code and pass after.
-- Iteration 2: six further code changes closing eleven tracker issues
-  (several were sibling low/medium pairs on the same code path), same
-  pipeline and discipline — every regression test proven to fail against
-  the pre-fix code and pass after the fix, including two control tests
-  (a genuinely-malformed transcript line still warns; a non-`session_meta`
-  Codex record still produces no stderr) verifying the fixes didn't
-  overcorrect. `npm run build` + full suite green (346 tests, up from 326).
-- Iteration 3: eight tracker issues closed — `queryBuffer`'s `endTime`
-  window fails closed on absent/unparseable `end_time` (two issues, one
-  predicate); the `GC_INTERVAL_MS` comment corrected to say the throttle is
-  per-process (the cross-process mechanism is deferred to the spec queue);
-  README import blocks completed (`annotateBufferEntries`,
-  `LockAcquisitionError` as a value import) with the `check:readme-exports`
-  gate added so the next export cannot land undocumented; the `[0.8.0]`
-  hook-internal symbols qualified in place; CLI-layer `-f tracker` `run_id`
-  exclusion and the run-token 64-char cap pinned by tests (the latter
-  proven against a `{2,127}` regex mutation that would otherwise truncate
-  silently); and `prepublishOnly` reordered to `test && build && check:pack`
-  so test artifacts can no longer reach the tarball by build ordering, with
-  the `check:pack` gate added. Suite 346 → 354, every new test proven
-  fail-first.
-- Iteration 4: four tracker-issue fixes closed (three unused type imports;
-  `safeNum` admitting `Infinity`; `buffer list --since` overflow;
-  query/display-half of the unparseable-`captured_at` issue — the
-  `isExpired` retention-policy half is deliberately deferred to the spec
-  queue), one contextual issue's documentation half only (error-signalling
-  JSDoc + README, left open — see the issue's own note), and one untracked
-  finding from this iteration's investigation: `cleanupExpired` /
-  `clearSession` / `clearAgents` / `annotateBufferEntries` were silently
-  deleting quarantined (skip-on-read) buffer lines on every triggered
-  rewrite — fixed via a new internal `readBufferWithQuarantine`. Also named
-  three previously-anonymous option/query types (`AppendOptions`,
-  `BufferQuery`, in-file-only `MetricsCaptureOptions`) and deduplicated a
-  test-only helper (`hook.test.ts`'s `createTestTranscript`, no production
-  code touched). Same pipeline and discipline — every regression test
-  proven to fail against the pre-fix code and pass after, with named
-  negative controls (e.g. `1e10` still round-trips; `2400000000h` is still
-  accepted; a valid `captured_at` still renders/sorts/filters normally).
-  `npm run lint` + `npm test` + `npm run build` + `npm run check:pack` +
-  `npm run check:readme-exports` all clean; full suite green (367 tests, up
-  from 354 — the pre-existing suite's 354 all still pass unmodified, one
-  duplicate helper aside).
-- Iteration 5 (final): six tracker issues closed — `LogLevel`/`LoggerConfig`
-  JSDoc summaries (census: 19/19 index.ts-re-exported types now documented,
-  was 17/19); `configureLogger` now rejects `undefined` and invalid
-  `minLevel` values at the merge point instead of silently applying them
-  (warn-and-retain, never throws, sibling keys unaffected); five `@see
-  README.md § ...` JSDoc tags added (discretionary polish on an
-  already-observation-stamped issue, no test); the duplicated unique-temp-name
-  construction in `buffer.ts` extracted into one internal `bufferTempPath`
-  helper, and the `.tmp`-file-lingering test at `buffer.test.ts` — which
-  asserted against a fixed suffix (`<bufferPath>.tmp`) that no code has ever
-  produced, so it passed vacuously even with the atomic rename disabled —
-  replaced with a sibling-directory scan that does fail under that same
-  negative control; `readStdin`'s 1MB stdin cap now bounds memory (checked
-  before the chunk is appended, first statement of the handler returns early
-  once already resolved) instead of only resolution latency, with a stderr
-  diagnostic added at the cap matching the existing hard-deadline path's;
-  and five README CLI-example gaps (a missing `-p` flag on the `extract`
-  table row and four missing example invocations) closed per an exact
-  census of the 17 Commands Reference rows. Same pipeline and discipline —
-  every regression test proven to fail against the pre-fix code and pass
-  after, including two negative-control demonstrations for the temp-path
-  fix (a fixed-suffix regression on `bufferTempPath` alone, and a
-  disabled-rename regression reproducing the exact "21 !== 1" cap-diagnostic
-  symptom the stdin fix's own restructuring avoids). `npm run lint` +
-  `npm test` + `npm run build` + `npm run check:pack` + `npm run
-  check:readme-exports` all clean; full suite green (375 tests, up from 367
-  — the pre-existing suite's 367 all still pass unmodified).
+How 0.9.0 was produced and verified, iteration by iteration: [docs/changelog-0.9.0-provenance.md](https://github.com/Uluops/-uluops-agent-metrics/blob/main/docs/changelog-0.9.0-provenance.md).
 
 ## [0.8.0] - 2026-07-15
 
@@ -931,6 +875,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report table width increased from 85 to 110 chars for Agent Name and Cache% columns
 - Extract command now variadic: `<agent-id>` → `<agent-ids...>`
 - Tracker format batch output: single object for 1 agent, JSON array for multiple
+
+## [0.2.0] - 2026-03-29
+
+Published without an entry at the time; written on 2026-12-26 from the release commit (`bf134f8`).
+
+### Changed
+
+- Fixed CLI path scanning, refactored the buffer and extractor, extracted the lock module, added JSDoc coverage and a package `exports` field, and resolved the open tracker issues (26).
 
 ## [0.1.0] - 2026-03-08
 

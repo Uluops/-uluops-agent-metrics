@@ -89,17 +89,56 @@ function findAgentFileInProject(
   return null;
 }
 
+/** What a wrong argument was, for an error message: `undefined`, `null`, `array` or the type. */
+function kindOf(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  if (value instanceof Date) return 'invalid Date';
+  return typeof value;
+}
+
+/**
+ * Argument guards for the public functions. TypeScript callers are checked by the compiler; a
+ * JavaScript caller otherwise gets `Cannot read properties of undefined` from inside the package.
+ * Internal: not exported from the package.
+ */
+export function requireString(fn: string, arg: string, value: unknown): void {
+  if (typeof value !== 'string') throw new TypeError(`${fn}: ${arg} must be a string, got ${kindOf(value)}`);
+}
+
+/** Internal: see {@link requireString}. */
+export function requireStringArray(fn: string, arg: string, value: unknown): void {
+  if (!Array.isArray(value)) throw new TypeError(`${fn}: ${arg} must be an array of strings, got ${kindOf(value)}`);
+  value.forEach((v, i) => { requireString(fn, `${arg}[${String(i)}]`, v); });
+}
+
+/** Internal: see {@link requireString}. An invalid Date is refused: it compares false with everything. */
+export function requireDate(fn: string, arg: string, value: unknown): void {
+  if (!(value instanceof Date) || Number.isNaN(value.getTime())) throw new TypeError(`${fn}: ${arg} must be a valid Date, got ${kindOf(value)}`);
+}
+
+/** Internal: see {@link requireString}. Checks only what the package dereferences. */
+export function requireMetrics(fn: string, value: unknown): void {
+  const m = value as { tokens?: unknown } | null | undefined;
+  if (typeof m !== 'object' || m === null || typeof m.tokens !== 'object' || m.tokens === null) {
+    throw new TypeError(`${fn}: metrics must be an AgentMetrics object, got ${typeof m === 'object' && m !== null ? 'an object without tokens' : kindOf(value)}`);
+  }
+}
+
 /**
  * Find an agent file by ID, optionally within a specific project
  *
  * @param agentId - The agent ID (e.g., "ac51171")
- * @param projectPath - Optional project path to search in
+ * @param projectPath - Optional project path to search first. Not a filter: when the agent
+ *   is not there, every project is searched.
  * @returns Location of the agent file, or null if not found
+ * @throws {TypeError} If `agentId` is not a string
  */
 export function findAgentFile(
   agentId: string,
   projectPath?: string
 ): AgentFileLocation | null {
+  requireString('findAgentFile', 'agentId', agentId);
   const projectsDir = getClaudeProjectsDir();
 
   // Normalize agent ID (remove 'agent-' prefix if present)

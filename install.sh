@@ -5,6 +5,7 @@ set -e
 #   1. Build it
 #   2. Install the CLI globally (npm install -g .)
 #   3. Refresh the persistent hook copy at ~/.claude/tools/agent-metrics
+#      (skipped when @uluops/setup has pinned the hook command to those files)
 #
 # Usage:
 #   ./install.sh             Install / reinstall
@@ -29,6 +30,7 @@ Install @uluops/agent-metrics from the local source tree:
   1. Build it
   2. Install the CLI globally (npm install -g .)
   3. Refresh the persistent hook copy at ~/.claude/tools/agent-metrics
+     (skipped when @uluops/setup has pinned the hook command to those files)
 
 Usage:
   ./install.sh             Install / reinstall
@@ -51,6 +53,17 @@ npm run build
 
 echo "→ Installing global CLI..."
 npm install -g . --silent
+
+# @uluops/setup >= 0.24.0 runs the hook only if the copied files still hash to the
+# value in its command; replacing them would stop capture.
+if grep -qF 'agent-metrics-hook/1 pin=' "$HOME/.claude/settings.json" 2>/dev/null; then
+  echo ""
+  echo "✓ Installed the @uluops/agent-metrics CLI from source."
+  echo "⚠  Hook copy at $HOOK_DIR left unchanged: ~/.claude/settings.json pins the hook"
+  echo "   to those files, and replacing them would stop capture (pin mismatch)."
+  echo "   Run 'npx @uluops/setup' to manage and update the hook."
+  exit 0
+fi
 
 echo "→ Refreshing hook copy at $HOOK_DIR..."
 rm -rf "$HOOK_DIR"

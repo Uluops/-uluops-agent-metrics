@@ -4,7 +4,7 @@
  * Commands for managing the auto-captured metrics buffer.
  */
 
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import {
   queryBuffer,
   getAllForSession,
@@ -21,7 +21,7 @@ import {
   formatBufferSession,
 } from '../display/formatters.js';
 import { LockAcquisitionError } from '../lock.js';
-import { filterByProjectPath } from './shared.js';
+import { filterByProjectPath, invalidRunToken, parseRunToken } from './shared.js';
 import type { BufferFormat } from '../types.js';
 
 /**
@@ -75,7 +75,7 @@ export function registerBufferCommands(program: Command): void {
     .option('--end-after <iso-date>', 'Filter agents that finished after this time (ISO 8601)')
     .option('--end-before <iso-date>', 'Filter agents that finished before this time (ISO 8601)')
     .option('-a, --all', 'Include expired entries')
-    .option('-f, --format <format>', 'Output format: table, json, tracker', 'table')
+    .addOption(new Option('-f, --format <format>', 'Output format').choices(['table', 'json', 'tracker']).default('table'))
     .action(async (options: {
       session?: string;
       agentName?: string;
@@ -118,10 +118,16 @@ export function registerBufferCommands(program: Command): void {
         endTimeBefore = parsed;
       }
 
+      const runId = options.run === undefined ? undefined : parseRunToken(options.run);
+      if (runId === null) {
+        console.error(invalidRunToken(options.run ?? ''));
+        process.exit(1);
+      }
+
       let entries = queryBuffer({
         sessionId: options.session,
         agentName: options.agentName,
-        runId: options.run?.toLowerCase(),
+        runId,
         since: sinceDate,
         endTimeAfter,
         endTimeBefore,
@@ -152,7 +158,7 @@ export function registerBufferCommands(program: Command): void {
   bufferCmd
     .command('session <session-id>')
     .description('Get all buffered entries for a session')
-    .option('-f, --format <format>', 'Output format: table, json, tracker', 'table')
+    .addOption(new Option('-f, --format <format>', 'Output format').choices(['table', 'json', 'tracker']).default('table'))
     .action(async (sessionId: string, options: { format: BufferFormat }) => {
       const entries = getAllForSession(sessionId);
 
@@ -187,19 +193,19 @@ export function registerBufferCommands(program: Command): void {
       try {
         if (options.expired) {
           const count = cleanupExpired();
-          console.log(`Cleared ${count} expired entries.`);
+          console.log(`Cleared ${count} expired buffer lines.`);
           return;
         }
 
         if (options.session) {
           const count = clearSession(options.session);
-          console.log(`Cleared ${count} entries for session: ${options.session}`);
+          console.log(`Cleared ${count} buffer lines for session: ${options.session}`);
           return;
         }
 
         if (options.agents && options.agents.length > 0) {
           const count = clearAgents(options.agents);
-          console.log(`Cleared ${count} entries for agents: ${options.agents.join(', ')}`);
+          console.log(`Cleared ${count} buffer lines for agents: ${options.agents.join(', ')}`);
           return;
         }
       } catch (err) {

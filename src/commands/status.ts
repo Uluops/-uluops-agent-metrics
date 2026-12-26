@@ -7,16 +7,17 @@
 import { Command, Option } from 'commander';
 import { definitionCaptureStats, queryBuffer, readSpill, usageCountingStats } from '../buffer.js';
 import { displayBufferStatus, formatReport } from '../display/formatters.js';
+import type { BufferEntry } from '../buffer.js';
 import type { MetricsProvider } from '../types.js';
 
 /**
  * Register status commands on the program.
  */
 export function registerStatusCommands(program: Command): void {
-  // Top-level status command (alias for buffer status)
+  // Top-level status command: buffer status plus the capture and counting sections
   program
     .command('status')
-    .description('Show buffer statistics')
+    .description('Show buffer statistics, definition capture and token counting')
     .action(() => {
       displayBufferStatus('Agent Metrics Buffer');
       // X4-5: definition capture, so a silent failure has a number.
@@ -43,8 +44,8 @@ export function registerStatusCommands(program: Command): void {
     .description('Show recent auto-captured metrics')
     .option('-n, --limit <number>', 'Number of entries to show', '20')
     .option('-s, --session <id>', 'Filter by session ID')
-    .option('--current', 'Show only current session')
-    .addOption(new Option('--provider <provider>', 'Metrics provider').choices(['auto', 'claude', 'codex']).default('auto'))
+    .option('--current', 'Show only this Claude Code session; outside one, the session with the newest capture')
+    .addOption(new Option('--provider <provider>', 'Harness whose sessions to read (report supports Claude Code only)').choices(['auto', 'claude', 'codex']).default('auto'))
     .action((options: { limit: string; session?: string; current?: boolean; provider: MetricsProvider }) => {
       if (options.provider === 'codex') {
         console.error('Codex report support is not available because report is fed by the Claude Code SubagentStop hook buffer. Use `agent-metrics list --provider codex` and `agent-metrics extract <id> --provider codex` instead. A future Codex hook spec may lift this restriction.');
@@ -54,10 +55,21 @@ export function registerStatusCommands(program: Command): void {
       let entries = queryBuffer({ includeExpired: false });
 
       if (options.current) {
-        // Get the most recent session ID
-        if (entries.length > 0) {
-          const currentSession = entries[entries.length - 1]!.session_id;
-          entries = entries.filter(e => e.session_id === currentSession);
+        // Claude Code sets the variable in the shells it starts, so inside a session this is
+        // exact. Otherwise guess by newest capture: entries keep first-appearance order, so the
+        // last one is not the newest once an agent has stopped twice (run #25). Either way say
+        // which session it is: the buffer holds every project's.
+        const own = process.env.CLAUDE_CODE_SESSION_ID?.trim();
+        const newest = entries.reduce<BufferEntry | undefined>((a, e) => (!a || Date.parse(e.captured_at) >= Date.parse(a.captured_at) ? e : a), undefined);
+        const session = own || newest?.session_id;
+        if (session) {
+          entries = entries.filter(e => e.session_id === session);
+          const project = entries.at(-1)?.project_path;
+          console.log(`Session: ${session}${project ? ` in ${project}` : ''} (${own ? 'this Claude Code session' : 'newest capture, any project'})\n`);
+          if (entries.length === 0) {
+            console.log('No agents captured in this session yet. `agent-metrics report` shows every session.');
+            return;
+          }
         }
       } else if (options.session) {
         entries = entries.filter(e => e.session_id === options.session);

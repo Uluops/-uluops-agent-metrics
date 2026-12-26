@@ -45,4 +45,28 @@ describe('hook binary dispatch (spawned dist/hook.js)', () => {
     assert.deepStrictEqual(JSON.parse(String(stop.stdout).trim()), { decision: 'approve' });
     assert.strictEqual(fs.readFileSync(manifest, 'utf8').trim().split('\n').length, 1, 'the stop path records no spawn');
   });
+
+  // On PreToolUse `approve` is a permission decision: printing it skips the user's prompt for
+  // the Agent call. Until 0.15.0 any payload the hook could not read fell through to it (run #25).
+  const pre = { hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: 'toolu_1', cwd: HOME };
+  for (const [name, input] of [
+    ['a PreToolUse prompt over the 1 MiB stdin cap', JSON.stringify({ ...pre, tool_input: { prompt: 'x'.repeat(1_100_000) } })],
+    ['the cap reached before the event name', JSON.stringify({ tool_input: { prompt: 'x'.repeat(1_100_000) }, ...pre })],
+    ['empty stdin', ''],
+    ['stdin that is not JSON', '{"hook_event_name":'],
+    ['an event this hook does not know', JSON.stringify({ hook_event_name: 'Later' })],
+  ] as const) {
+    it(`prints no decision for ${name}`, () => {
+      const r = spawnSync(process.execPath, [HOOK_PATH], { input, env: { ...process.env, HOME }, encoding: 'utf8', timeout: 15_000 });
+      assert.strictEqual(r.status, 0);
+      assert.strictEqual(r.stdout, '');
+    });
+  }
+
+  it('prints no decision when stdin arrives after the idle timeout', () => {
+    const r = spawnSync('/bin/sh', ['-c', '(sleep 1; printf %s "$PAYLOAD") | "$NODE" "$HOOK"'], {
+      env: { ...process.env, HOME, NODE: process.execPath, HOOK: HOOK_PATH, PAYLOAD: JSON.stringify(pre) }, encoding: 'utf8', timeout: 15_000,
+    });
+    assert.strictEqual(r.stdout, '');
+  });
 });

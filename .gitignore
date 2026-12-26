@@ -7,4 +7,6 @@ dist/
 docs/*
 !docs/decisions/
 !docs/metrics-contract-v2-proposal.md
+!docs/README.md
+!docs/changelog-0.9.0-provenance.md
 *-features*

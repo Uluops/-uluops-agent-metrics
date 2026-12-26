@@ -8,7 +8,9 @@
  * bare import of `@uluops/sdk-core` would not resolve in an installed hook. `npm run
  * build` therefore replaces tsc's output for this one file with an esbuild bundle of
  * the module (Node built-ins only), and sdk-core is an exact-pinned devDependency.
- * `check:pack` refuses a dist whose copy of this file still imports `@uluops/`.
+ * `check:installed-shape` catches a dist whose copy of this file still imports `@uluops/`: it
+ * runs the hook without `node_modules`. (`npm test` leaves that unbundled copy; `npm run build`
+ * replaces it.)
  * Tests run against tsc's output, which re-exports from `node_modules`; same code.
  */
 export { describeArtifact, ARTIFACT_KINDS } from '@uluops/sdk-core/artifacts';

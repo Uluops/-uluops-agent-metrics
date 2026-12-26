@@ -23,7 +23,8 @@ import {
   getProjectName,
 } from '../utils.js';
 import { extractCodexMetricsFromFile } from '../codex-extractor.js';
-import { annotateBufferEntries, queryBuffer, trackerDefinitionVersion } from '../buffer.js';
+import { annotateBufferEntries, queryBuffer, trackerDefinitionVersion, trackerSpliceWarnings } from '../buffer.js';
+import { CODEX_UUIDV7_PATTERN, projectMissWarning } from './shared.js';
 import {
   formatAgentList,
   formatAgentListError,
@@ -33,10 +34,8 @@ import {
 } from '../display/formatters.js';
 import type { ExtractFormat, MetricsProvider, AgentFileLocation } from '../types.js';
 
-const CODEX_UUIDV7_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 function providerOption(): Option {
-  return new Option('--provider <provider>', 'Metrics provider')
+  return new Option('--provider <provider>', 'Harness whose sessions to read; auto decides by the id')
     .choices(['auto', 'claude', 'codex'])
     .default('auto');
 }
@@ -96,7 +95,7 @@ export function registerCoreCommands(program: Command): void {
   program
     .command('extract <agent-ids...>')
     .description('Extract metrics for one or more agent IDs')
-    .option('-p, --project <path>', 'Project path to search in')
+    .option('-p, --project <path>', 'Project path to search first; falls back to every project, with a warning')
     .addOption(new Option('-f, --format <format>', 'Output format').choices(['json', 'summary', 'tracker']).default('json'))
     .option('--json', 'Shorthand for -f json')
     .option('-a, --agent-name <name>', 'Agent name for tracker format (single agent)')
@@ -110,6 +109,7 @@ export function registerCoreCommands(program: Command): void {
 
         // Batch extract
         const jsonResults: unknown[] = [];
+        let missing = false;
         // Caller-supplied names collected for buffer write-back after the loop
         const suppliedNames: Record<string, string> = {};
 
@@ -126,8 +126,11 @@ export function registerCoreCommands(program: Command): void {
               console.error('Run "agent-metrics list" to see available agent IDs.');
               process.exit(1);
             }
+            missing = true;
             continue;
           }
+          const elsewhere = projectMissWarning(agentId, options.project, options.provider);
+          if (elsewhere) console.error(elsewhere);
 
           // Resolve agent name: --agent-names (batch) > --agent-name (single) > buffer lookup
           let agentName = nameList?.[i] || options.agentName;
@@ -157,7 +160,10 @@ export function registerCoreCommands(program: Command): void {
               console.log(formatMetricsSummary(metrics));
               break;
             case 'tracker':
-              jsonResults.push(toTrackerFormat(metrics, agentName, definitionVersion));
+              // The buffer entry holds what the transcript does not: the artifacts, and why one
+              // was not captured. Same output and warnings as `buffer list -f tracker`.
+              if (bufferEntry) for (const w of trackerSpliceWarnings([{ ...bufferEntry, metrics }])) console.error(w);
+              jsonResults.push(toTrackerFormat(metrics, agentName, definitionVersion, bufferEntry?.artifacts));
               break;
             case 'json':
               jsonResults.push(metrics);
@@ -193,6 +199,9 @@ export function registerCoreCommands(program: Command): void {
             console.log(JSON.stringify(jsonResults, null, 2));
           }
         }
+        // What was found is printed; the exit code still says the request was not met in full.
+        // exitCode, not exit(): stdout may be a pipe that has not drained.
+        if (missing) process.exitCode = 1;
       } catch (error) {
         console.error('Error extracting metrics:', error instanceof Error ? error.message : error);
         process.exit(1);
@@ -204,7 +213,7 @@ export function registerCoreCommands(program: Command): void {
     .command('list')
     .description('List recent agent runs')
     .option('-n, --limit <number>', 'Number of agents to list', '10')
-    .option('-p, --project <path>', 'Filter by project path')
+    .option('-p, --project <path>', 'Filter by project path (partial match)')
     .addOption(providerOption())
     .action(async (options: { limit: string; project?: string; provider: MetricsProvider }) => {
       try {
@@ -252,7 +261,7 @@ export function registerCoreCommands(program: Command): void {
   program
     .command('find <agent-id>')
     .description('Find the location of an agent file')
-    .option('-p, --project <path>', 'Project path to search in')
+    .option('-p, --project <path>', 'Project path to search first; falls back to every project, with a warning')
     .addOption(providerOption())
     .action(async (agentId: string, options: { project?: string; provider: MetricsProvider }) => {
       try {
@@ -269,6 +278,8 @@ export function registerCoreCommands(program: Command): void {
           process.exit(1);
         }
 
+        const elsewhere = projectMissWarning(agentId, options.project, provider);
+        if (elsewhere) console.error(elsewhere);
         console.log(JSON.stringify(location, null, 2));
       } catch (error) {
         console.error('Error finding agent file:', error instanceof Error ? error.message : error);
@@ -280,7 +291,7 @@ export function registerCoreCommands(program: Command): void {
   program
     .command('compare <agent-ids...>')
     .description('Compare metrics across multiple agent runs')
-    .option('-p, --project <path>', 'Project path to search in')
+    .option('-p, --project <path>', 'Project path to search first; falls back to every project, with a warning')
     .addOption(providerOption())
     .action(async (agentIds: string[], options: { project?: string; provider: MetricsProvider }) => {
       try {
@@ -294,7 +305,11 @@ export function registerCoreCommands(program: Command): void {
           }))
         );
         const items: CompareItem[] = settled.map((result, i) => {
-          if (result.status === 'fulfilled') return result.value;
+          if (result.status === 'fulfilled') {
+            const elsewhere = result.value.metrics ? projectMissWarning(result.value.agentId, options.project, options.provider) : null;
+            if (elsewhere) console.error(elsewhere);
+            return result.value;
+          }
           const agentId = agentIds[i]!;
           process.stderr.write(`Error reading agent ${agentId}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}\n`);
           return { agentId, metrics: null };

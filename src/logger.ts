@@ -109,6 +109,8 @@ function isValidMaxFileSize(value: unknown): value is number {
  * are unaffected and still applied.
  *
  * @param config - Partial configuration to merge with current settings
+ * @example
+ * configureLogger({ minLevel: 'warn', maxFiles: 5 });
  * @see README.md § Logger Functions
  */
 export function configureLogger(config: Partial<LoggerConfig>): void {

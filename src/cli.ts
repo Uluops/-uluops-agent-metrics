@@ -47,7 +47,7 @@ Agent Metrics - Usage Examples
 QUICK START
 ──────────────────────────────────────────────────────────────────────────────
 
-  See what agents ran recently (current session):
+  See what this session's agents used:
     $ agent-metrics report --current
 
   See all recent agent metrics:
@@ -58,46 +58,28 @@ QUICK START
 EXTRACT METRICS
 ──────────────────────────────────────────────────────────────────────────────
 
+  <agent-id> is the full id from the Agent ID column of 'agent-metrics list'.
+
   Single agent (JSON output):
-    $ agent-metrics extract a7c642b
-    $ agent-metrics extract a7c642b --json
-    $ agent-metrics extract a7c642b -f summary
-    $ agent-metrics extract 019eaa28-8e2d-73a2-840f-a00d6cc8795f --provider codex
+    $ agent-metrics extract <agent-id>
+    $ agent-metrics extract <agent-id> -f summary
+    $ agent-metrics extract <codex-agent-id> --provider codex
 
-  Multiple agents (batch):
-    $ agent-metrics extract a7c642b a03c37d af0c1a1
-    $ agent-metrics extract a7c642b a03c37d -f summary
+  Several agents (exits 1 if any was not found; the rest are still printed):
+    $ agent-metrics extract <agent-id> <agent-id> -f summary
 
-  Tracker-ready format (for mcp__uluops-tracker__update_run):
-    $ agent-metrics extract a7c642b -f tracker --agent-name code-validator
-    $ agent-metrics extract a7c642b a03c37d af0c1a1 \\
-        -f tracker \\
-        --agent-names "code-validator,test-architect,security-analyst"
-
-  Output from tracker format can be copied directly into update_run:
-    {
-      "name": "code-validator",
-      "model": "claude-sonnet-4-6",
-      "tokens": {
-        "input_tokens": 221,
-        "output_tokens": 13342,
-        "cache_creation_tokens": 122942,
-        "cache_read_tokens": 2992249,
-        "total_effective_tokens": 136505
-      },
-      "duration_ms": 650777
-    }
+  Tracker rows are under TRACKER INTEGRATION below.
 
 
 COMPARE AGENTS
 ──────────────────────────────────────────────────────────────────────────────
 
   Side-by-side comparison table:
-    $ agent-metrics compare a7c642b a03c37d af0c1a1
+    $ agent-metrics compare <agent-id> <agent-id>
 
   Find agent file location:
-    $ agent-metrics find a7c642b
-    $ agent-metrics find 019eaa28-8e2d-73a2-840f-a00d6cc8795f --provider codex
+    $ agent-metrics find <agent-id>
+    $ agent-metrics find <codex-agent-id> --provider codex
 
   List recent runs from disk:
     $ agent-metrics list
@@ -110,17 +92,18 @@ REPORT COLUMNS
 
   The report table shows:
     Agent ID     — Unique identifier for each agent run
-    Agent Name   — Auto-detected from [agent:name] tags
-    Model        — sonnet-4-6, opus-4-6, haiku-4-5
+    Agent Name   — [agent:name] tag, else the agent type
+    Model        — Model id, shortened
     Duration     — Wall clock time
     Tokens       — Effective tokens (input + cache_creation + output)
-    Cache        — Cache hit rate (cache_read / total * 100)
+    Cache        — Cache hit rate: cache_read / (cache_read + cache_creation + input)
     Tools        — Number of tool calls made
 
-  Agent names are detected from an explicit prompt tag:
-    [agent:code-validator]
+  Tags go on the first non-blank line of the agent's prompt; anywhere else they are ignored:
+    [agent:code-validator] [run:<token>]
 
-  Untagged invocations fall back to the project directory name.
+  Without an [agent:] tag the name is the agent type Claude Code reports. An agent with
+  neither has no name: tables show its project directory in parentheses.
 
 
 BUFFER & FILTERING
@@ -153,27 +136,22 @@ BUFFER & FILTERING
 TRACKER INTEGRATION
 ──────────────────────────────────────────────────────────────────────────────
 
-  Typical workflow for updating a tracker run with token metrics:
+  Collect one run's agents (the usual route):
 
-  1. Run the ship pipeline (agents auto-captured by hook)
+  1. Put [run:<token>] on the first line of every agent's prompt. A token is 3-64
+     letters, digits or hyphens; use a new one for each run.
 
-  2. Check what was captured:
-     $ agent-metrics report --current
+  2. Check that none was lost before collecting (exits 1 if so, 2 on a usage error):
+     $ agent-metrics reconcile --run <token> --expect 9
 
-  3. Extract tracker-ready JSON for the run's agents:
-     $ agent-metrics extract abd2f0a aade737 a294352 \\
-         -f tracker \\
-         --agent-names "code-validator,type-safety,test-architect"
+  3. Print the rows for save_run's agents[]:
+     $ agent-metrics buffer list --run <token> -f tracker
 
-  4. Copy the output into mcp__uluops-tracker__update_run
+  4. Add each agent's decision (save_run requires it) and leave the other fields as printed.
 
-  Alternative: use buffer session for all agents at once:
-     $ agent-metrics buffer session <session-id> --format tracker
-
-  Run-scoped pipelines (v0.8.0+): tag agents with [run:<token>] and verify
-  none were dropped before collecting (v0.9.0):
-     $ agent-metrics reconcile --run my-project-ship-31948701-01 --expect 9 -f json
-     $ agent-metrics buffer list --run my-project-ship-31948701-01 -f tracker
+  By id, for agents launched without a token:
+     $ agent-metrics extract <agent-id> <agent-id> -f tracker
+     $ agent-metrics extract <agent-id> -f tracker --agent-name code-validator
 
 
 MAINTENANCE

@@ -213,3 +213,10 @@ non-blank line of the task text (`src/prompt-tags.ts`), because a tag quoted lat
 prompt was credited as the caller's: 45 retained agents carried a `run_id` taken from a report
 pasted into their prompt. Under Claude Code's Workflow tool the task text sits below a harness
 header, sometimes in the second user message, and the hook follows it there.
+
+## Amendment, 2026-12-26: `agents[]` strips unknown keys
+
+Where this record calls the tracker's `agents[]` schema "strict" (Alternative C), read: it
+strips undeclared keys and answers 201. Sending `run_id` would not be rejected; it would record
+nothing. The conclusion is unchanged, since persisting the token server-side still needs a
+tracker schema change.

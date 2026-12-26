@@ -8,12 +8,16 @@ import type {
   RawAgentMessage,
   ExtractOptions,
 } from './types.js';
+import type { TargetArtifact } from './buffer.js';
 import { isToolUseBlock } from './types.js';
 import {
   findAgentFile,
   formatDuration,
   formatNumber,
   calculateDuration,
+  requireMetrics,
+  requireString,
+  requireStringArray,
 } from './utils.js';
 import { extractCodexAgentMetrics } from './codex-extractor.js';
 import { readJsonlLines } from './jsonl.js';
@@ -22,6 +26,9 @@ const CODEX_UUIDV7_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-
 const REQUIRED_AGENT_MESSAGE_FIELDS = 'timestamp, type, agentId, sessionId, cwd, version, gitBranch';
 
 function resolveProvider(agentId: string, provider: ExtractOptions['provider'] = 'auto'): 'claude' | 'codex' {
+  if (!['auto', 'claude', 'codex'].includes(provider)) {
+    throw new TypeError(`extractAgentMetrics: provider must be 'auto', 'claude' or 'codex', got '${String(provider)}'`);
+  }
   if (provider === 'claude' || provider === 'codex') return provider;
   return CODEX_UUIDV7_PATTERN.test(agentId) ? 'codex' : 'claude';
 }
@@ -91,12 +98,17 @@ function isSilentNonMessage(obj: unknown): boolean {
  *   no valid messages/records (Claude: extractMetricsFromFile; Codex:
  *   extractCodexMetricsFromFile) — null means "not there", a throw means
  *   "there, but unusable"
+ * @throws {TypeError} If `agentId` is not a string or `options.provider` is unknown
+ * @example
+ * const metrics = await extractAgentMetrics(agentId, { provider: 'claude' });
+ * if (metrics) console.log(metrics.tokens.total_effective);
  * @see README.md § Core Extraction Functions
  */
 export async function extractAgentMetrics(
   agentId: string,
   options: ExtractOptions = {}
 ): Promise<AgentMetrics | null> {
+  requireString('extractAgentMetrics', 'agentId', agentId);
   if (resolveProvider(agentId, options.provider) === 'codex') {
     return extractCodexAgentMetrics(agentId);
   }
@@ -406,12 +418,17 @@ export async function extractMetricsFromFile(
  *   which case a diagnostic naming the id and the failure reason is written
  *   to stderr, mirroring commands/core.ts's compare command). One id's
  *   failure never prevents the others from resolving.
+ * @throws {TypeError} If `agentIds` is not an array of strings
+ * @example
+ * const byId = await extractMultipleAgentMetrics([idA, idB]);
+ * const missing = [...byId].filter(([, m]) => m === null).map(([id]) => id);
  * @see README.md § Core Extraction Functions
  */
 export async function extractMultipleAgentMetrics(
   agentIds: string[],
   options: ExtractOptions = {}
 ): Promise<Map<string, AgentMetrics | null>> {
+  requireStringArray('extractMultipleAgentMetrics', 'agentIds', agentIds);
   const settled = await Promise.allSettled(
     agentIds.map(async (id) => [id, await extractAgentMetrics(id, options)] as const)
   );
@@ -513,6 +530,8 @@ export interface TrackerFormat {
   duration_ms: number;
   /** The version of the definition that ran (v0.12.0, X4-2); omitted when it could not be named. */
   definition_version?: string;
+  /** What the agent reviewed, from its `[target:]` tags (v0.15.0 on this route); omitted when none. */
+  artifacts?: TargetArtifact[];
 }
 
 /**
@@ -526,13 +545,21 @@ export interface TrackerFormat {
  *
  * @param metrics - AgentMetrics object
  * @param agentName - Name of the agent
- * @returns Object ready for validation tracker
+ * @param definitionVersion - Version of the definition that ran; omit when unknown, never guess
+ * @param artifacts - The buffer entry's artifacts. The transcript does not hold them, so a
+ *   caller that omits them says the agent declared none.
+ * @returns The metrics part of a `save_run` `agents[]` entry; the caller adds `decision`
+ * @throws {TypeError} If `metrics` is not an AgentMetrics object
+ * @example
+ * const row = { ...toTrackerFormat(metrics, 'code-validator', '2.1.0'), decision: 'PASS' };
  */
 export function toTrackerFormat(
   metrics: AgentMetrics,
   agentName: string,
   definitionVersion?: string,
+  artifacts?: TargetArtifact[],
 ): TrackerFormat {
+  requireMetrics('toTrackerFormat', metrics);
   return {
     ...(definitionVersion !== undefined ? { definition_version: definitionVersion } : {}),
     name: agentName,
@@ -551,5 +578,6 @@ export function toTrackerFormat(
       tool_tokens: metrics.tokens.tool,
     },
     duration_ms: metrics.duration_ms,
+    ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
   };
 }

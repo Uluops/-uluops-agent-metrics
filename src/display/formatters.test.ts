@@ -28,7 +28,6 @@ import type { AgentMetrics } from '../types.js';
 
 // Test configuration with isolated temp directory
 const TEST_DIR = path.join(os.tmpdir(), 'agent-metrics-formatters-test-' + Date.now());
-const MOCK_BUFFER_PATH = path.join(TEST_DIR, 'test-buffer.jsonl');
 
 /**
  * Create a mock AgentMetrics object for testing
@@ -116,10 +115,10 @@ describe('Display Formatters', () => {
 
       assert.ok(result.includes('Test Buffer Status'), 'Should include the title');
       assert.ok(result.includes('Total entries:'), 'Should include total entries');
-      assert.ok(result.includes('Valid entries:'), 'Should include valid entries');
+      assert.ok(result.includes('Unexpired entries:'), 'Should include unexpired entries');
       assert.ok(result.includes('Expired entries:'), 'Should include expired entries');
       assert.ok(result.includes('Unique sessions:'), 'Should include unique sessions');
-      assert.ok(result.includes('Unique agents:'), 'Should include unique agents');
+      assert.ok(!result.includes('Unique agents:'), 'always equal to the entry count, so not shown');
       assert.ok(result.includes('Buffer size:'), 'Should include buffer size');
       assert.ok(result.includes('KB'), 'Should show size in KB');
     });
@@ -166,8 +165,11 @@ describe('Display Formatters', () => {
       const result = formatBufferList(entries);
 
       // ADR-0001: untagged entries fall back to the project directory name
-      assert.ok(result.includes('test-project'));
-      assert.ok(!result.includes('unknown'));
+      // In parentheses, so a directory cannot be read as an agent's name (run #25).
+      for (const text of [result, formatBufferSession('s', entries), formatReport(entries)]) {
+        assert.ok(text.includes('(test-project)'), text);
+        assert.ok(!text.includes('unknown'), text);
+      }
     });
 
     it('should fall back to agent_id when project path is also missing', () => {
@@ -218,7 +220,8 @@ describe('Display Formatters', () => {
   describe('formatReport', () => {
     it('should return message for no metrics', () => {
       const result = formatReport([]);
-      assert.strictEqual(result, 'No metrics captured yet.');
+      assert.match(result, /^No metrics captured yet\./);
+      assert.match(result, /SubagentStop hook/);
     });
 
     it('should format report with model and project', () => {

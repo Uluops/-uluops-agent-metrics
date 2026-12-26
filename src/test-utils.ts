@@ -189,6 +189,8 @@ export function createCommandTestHarness(): CommandTestHarness {
     stderr: [],
     exitCode: null,
     restore: () => {
+      // A command may report a partial failure through process.exitCode; left set, it fails the file.
+      process.exitCode = undefined;
       console.log = originalConsoleLog;
       console.error = originalConsoleError;
       (process.exit as unknown) = originalProcessExit;

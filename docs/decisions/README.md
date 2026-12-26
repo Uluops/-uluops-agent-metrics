@@ -14,9 +14,11 @@ Each ADR follows a minimal Michael Nygard structure:
 - **Alternatives considered** — what was rejected and why
 - **Consequences** — what this commits us to, including downsides
 
-Records are numbered, immutable once accepted, and never deleted.
-Reversing a decision means writing a new ADR that supersedes the old one
-and updating the old one's status.
+Records are numbered and never deleted. The text of an accepted record is
+not rewritten. It may carry dated amendments, appended at the end, that
+record a later fact or a narrowing of the decision. Reversing a decision
+means writing a new ADR that supersedes the old one and updating the old
+one's status.
 
 ## Index
 

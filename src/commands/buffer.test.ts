@@ -111,6 +111,20 @@ describe('Buffer Commands', () => {
       assert.strictEqual(parsed.length, 1, 'uppercase --run must still match the lowercased stored token');
     });
 
+    for (const [name, args] of [
+      ['list -f', ['list', '-f', 'trakcer']],
+      ['session -f', ['session', 'session-1', '-f', 'trakcer']],
+    ] as const) {
+      it(`${name} refuses an unknown format instead of printing the table`, async () => {
+        await assert.rejects(program.parseAsync(['node', 'test', 'buffer', ...args]), /Allowed choices are table, json, tracker/);
+      });
+    }
+
+    it('refuses a --run value that is not a token instead of printing []', async () => {
+      await assert.rejects(program.parseAsync(['node', 'test', 'buffer', 'list', '--run', 'my run', '-f', 'tracker']), /EXIT:1/);
+      assert.match(harness.stderr.join('\n'), /Invalid --run: 'my run'/);
+    });
+
     it('should return [] for an unknown --run token', async () => {
       appendToBuffer(createTestMetrics(), { runId: 'run-a' });
 

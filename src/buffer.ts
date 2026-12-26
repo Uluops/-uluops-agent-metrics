@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentMetrics } from './types.js';
 import { logMetricsCapture, logBufferOperation, warn } from './logger.js';
 import { acquireLock, releaseLock, withFileLock, LockAcquisitionError } from './lock.js';
+import { requireDate, requireMetrics } from './utils.js';
 
 /**
  * Buffer entry stored in the global metrics buffer
@@ -106,6 +107,10 @@ export interface BufferDefinition {
  * A version longer than {@link TRACKER_DEFINITION_VERSION_MAX} is omitted, not truncated:
  * save_run's schema rejects the whole call on an over-long value (ops-mcp
  * `z.string().max(50)`), and a truncated label would name a version that does not exist.
+ *
+ * @param definition - The entry's captured definition, if any
+ * @param reportedName - The name the tracker row will carry
+ * @returns The version to send, or undefined to send none
  */
 export function trackerDefinitionVersion(definition: BufferDefinition | undefined, reportedName: string): string | undefined {
   if (!definition || definition.name !== reportedName) return undefined;
@@ -144,13 +149,13 @@ function defaultConfig(): BufferConfig {
 export interface BufferStats {
   /** Total number of entries in the buffer */
   totalEntries: number;
-  /** Number of non-expired entries */
+  /** Number of entries that have not expired. Malformed lines are skipped on read and counted nowhere here. */
   validEntries: number;
   /** Number of expired entries */
   expiredEntries: number;
   /** Number of unique session IDs */
   uniqueSessions: number;
-  /** Number of unique agent IDs */
+  /** Number of unique agent IDs. Equals `totalEntries`, because reads keep one entry per agent; kept for compatibility. */
   uniqueAgents: number;
   /** ISO timestamp of oldest entry, or null if empty */
   oldestEntry: string | null;
@@ -336,14 +341,20 @@ export interface AppendOptions {
  *
  * @param metrics - The agent metrics to store
  * @param options - Optional configuration for the buffer entry
- * @returns The created buffer entry, or null if the append was skipped because
- *   the buffer lock could not be acquired (fail-closed under lock contention)
+ * @returns The created entry. If the buffer lock is stuck, the entry is written to its own
+ *   file in `<bufferPath>.spill/` instead, which reads include and the next append drains.
+ *   Null only when that write fails too: the metrics were not stored anywhere.
+ * @throws {TypeError} If `metrics` is not an AgentMetrics object
+ * @example
+ * const metrics = await extractAgentMetrics(agentId);
+ * if (metrics) appendToBuffer(metrics, { agentName: 'code-validator', runId: 'my-run-01' });
  * @see README.md § Buffer Functions
  */
 export function appendToBuffer(
   metrics: AgentMetrics,
   options: AppendOptions = {}
 ): BufferEntry | null {
+  requireMetrics('appendToBuffer', metrics);
   const config = options.config || defaultConfig();
   const ttl = options.ttlMs ?? config.defaultTTL;
 
@@ -693,7 +704,7 @@ export interface BufferQuery {
   sessionId?: string;
   /** Filter by agent ID */
   agentId?: string;
-  /** Filter by validator name */
+  /** Filter by agent name, as stored: an unnamed entry has none, whatever a table shows for it */
   agentName?: string;
   /** Filter to a single orchestrator run token (exact match) */
   runId?: string;
@@ -722,12 +733,20 @@ export interface BufferQuery {
  * @param query - Query filters
  * @param config - Buffer configuration (optional, uses defaults)
  * @returns Array of matching buffer entries
+ * @throws {TypeError} If `query` is not an object, or a time bound is not a valid Date
+ * @example
+ * // One orchestrator run, ready for save_run's agents[]
+ * const rows = entriesToTrackerFormat(queryBuffer({ runId: 'my-run-01' }));
  * @see README.md § Buffer Functions
  */
 export function queryBuffer(
   query: BufferQuery,
   config: BufferConfig = defaultConfig()
 ): BufferEntry[] {
+  if (typeof query !== 'object' || (query as unknown) === null) throw new TypeError('queryBuffer: query must be an object');
+  for (const bound of ['since', 'endTimeAfter', 'endTimeBefore'] as const) {
+    if (query[bound] !== undefined) requireDate('queryBuffer', bound, query[bound]);
+  }
   const entries = query.includeExpired
     ? readBuffer(config)
     : readValidEntries(config);
@@ -785,7 +804,7 @@ export function getLatestForSession(
 }
 
 /**
- * Get all entries for a session (for multi-validator workflows).
+ * Get all entries for a session (for multi-agent workflows).
  * Returns entries sorted by capture time (oldest first).
  *
  * @param sessionId - The session ID to look up
@@ -895,6 +914,7 @@ function removeWhere(
  * @param names - Map of agent_id to agent name
  * @param config - Buffer configuration (optional, uses defaults)
  * @returns Number of entries updated
+ * @throws {LockAcquisitionError} If the buffer lock is not acquired within `lockTimeoutMs`; nothing is changed
  */
 export function annotateBufferEntries(
   names: Record<string, string>,
@@ -947,7 +967,8 @@ export function annotateBufferEntries(
  * per GC pass instead of trying to deduplicate across processes.
  *
  * @param config - Buffer configuration (optional, uses defaults)
- * @returns Number of entries removed
+ * @returns Number of buffer lines removed; an agent can have more than one
+ * @throws {LockAcquisitionError} If the buffer lock is not acquired within `lockTimeoutMs`; nothing is changed
  */
 export function cleanupExpired(config: BufferConfig = defaultConfig()): number {
   const now = new Date();
@@ -974,7 +995,8 @@ export function cleanupExpired(config: BufferConfig = defaultConfig()): number {
  *
  * @param sessionId - The session ID to clear
  * @param config - Buffer configuration (optional, uses defaults)
- * @returns Number of entries removed
+ * @returns Number of buffer lines removed; an agent can have more than one
+ * @throws {LockAcquisitionError} If the buffer lock is not acquired within `lockTimeoutMs`; nothing is changed
  */
 export function clearSession(
   sessionId: string,
@@ -988,7 +1010,8 @@ export function clearSession(
  *
  * @param agentIds - Array of agent IDs to remove
  * @param config - Buffer configuration (optional, uses defaults)
- * @returns Number of entries removed
+ * @returns Number of buffer lines removed; an agent can have more than one
+ * @throws {LockAcquisitionError} If the buffer lock is not acquired within `lockTimeoutMs`; nothing is changed
  */
 export function clearAgents(
   agentIds: string[],
@@ -1057,7 +1080,7 @@ export function getBufferStats(config: BufferConfig = defaultConfig()): BufferSt
 }
 
 /**
- * Tracker-compatible validator format
+ * One agent in the tracker's `agents[]` shape
  */
 export interface TrackerAgentFormat {
   name: string;
@@ -1101,7 +1124,9 @@ export interface TrackerAgentFormat {
  * or to this map — the -f json output already surfaces it for inspection.
  *
  * @param entries - Buffer entries to convert
- * @returns Array of tracker-compatible validator objects
+ * @returns One `agents[]` object per entry; the caller adds `decision`
+ * @example
+ * const rows = entriesToTrackerFormat(getAllForSession(sessionId));
  */
 export function entriesToTrackerFormat(entries: BufferEntry[]): TrackerAgentFormat[] {
   return entries
@@ -1177,7 +1202,12 @@ export async function refreshEntriesFromTranscripts(
   return out;
 }
 
-/** A Claude Code entry counted per transcript line (before 0.13.0). Codex entries never were. */
+/**
+ * A Claude Code entry counted per transcript line (before 0.13.0). Codex entries never were.
+ *
+ * @param e - The buffer entry
+ * @returns True when the entry's token figures are the older, about 2x high, kind
+ */
 export function isLegacyClaudeCount(e: BufferEntry): boolean {
   return e.metrics.harness !== 'codex' && e.metrics.tokens.counting !== 'per-response';
 }
@@ -1190,7 +1220,12 @@ export function isLegacyClaudeCount(e: BufferEntry): boolean {
  *   transcript is gone. The tracker row cannot be marked (`agents[]` declares no such field and strips one), so this
  *   is the only place the inflation can be seen before it is saved;
  * - a non-zero `usage_regressions` means a later repeat of a response was lower than an earlier
- *   one. Last-wins may then undercount, and the counting rule needs review.
+ *   one. Last-wins may then undercount, and the counting rule needs review;
+ * - an artifact without a hash says which file was declared but not at which revision. Until
+ *   0.15.0 a target missing at spawn was marked only inside the JSON.
+ *
+ * @param entries - The entries about to be printed as tracker rows
+ * @returns One line per warning; empty when there is nothing to report
  */
 export function trackerSpliceWarnings(entries: readonly BufferEntry[]): string[] {
   const out: string[] = [];
@@ -1201,7 +1236,13 @@ export function trackerSpliceWarnings(entries: readonly BufferEntry[]): string[]
   for (const e of entries) {
     const r = num(e.metrics.execution.usage_regressions);
     if (r > 0) out.push(`Warning: ${e.agent_id}: ${String(r)} response(s) had a later usage repeat lower than an earlier one; the last-wins count may be low. Review the counting rule (agent-metrics README, "Each API response is counted once").`);
-    for (const t of e.target_errors ?? []) out.push(`Warning: ${e.agent_id}: ${t}`);
+    const targetErrors = e.target_errors ?? [];
+    for (const t of targetErrors) out.push(`Warning: ${e.agent_id}: ${t}`);
+    // An unjoined tag is in both places, with the same cause: say it once.
+    const unjoined = targetErrors.some(t => t.startsWith('not hashed at spawn'));
+    for (const a of e.artifacts ?? []) {
+      if (a.hash === null && !unjoined) out.push(`Warning: ${e.agent_id}: target ${a.path} has no hash: ${a.hashError ?? 'no cause recorded'}`);
+    }
   }
   return out;
 }
@@ -1213,6 +1254,7 @@ function num(v: unknown): number {
 
 // ── Usage counting (8fe868d4) ───────────────────────────────────────────
 
+/** What {@link usageCountingStats} returns. A non-zero `usageRegressions` means the counting rule needs review. */
 export interface UsageCountingStats {
   entries: number;
   /** Claude Code entries counted per response (0.13.0+). */
@@ -1233,6 +1275,9 @@ export interface UsageCountingStats {
  * count means Claude Code changed how it repeats usage across a response's lines, so the
  * last-wins rule needs review. `legacy` says how many buffered Claude figures still carry the
  * per-line inflation. Counter fields are summed only when they are finite numbers.
+ *
+ * @param entries - Buffer entries to count
+ * @returns The counters
  */
 export function usageCountingStats(entries: readonly BufferEntry[]): UsageCountingStats {
   const s: UsageCountingStats = { entries: entries.length, perResponse: 0, legacy: 0, codex: 0, usageConflicts: 0, usageRegressions: 0, entriesWithRegressions: 0 };
@@ -1250,6 +1295,10 @@ export function usageCountingStats(entries: readonly BufferEntry[]): UsageCounti
 
 // ── Capture counters (X4-5) ─────────────────────────────────────────────
 
+/**
+ * What {@link definitionCaptureStats} returns. A rising `noAgentName`, or `no-agent-type` under
+ * `unresolvedByCause`, means the harness stopped sending the agent's type.
+ */
 export interface DefinitionCaptureStats {
   entries: number;
   withVersion: number;
@@ -1269,6 +1318,10 @@ export interface DefinitionCaptureStats {
  * Counters that make a silent capture failure visible (checklist X4-5): a harness that
  * stops sending `agent_type` (as `slug` disappeared in Claude Code 2.1.145) shows up as
  * a rising `noAgentName` and `unresolvedByCause['no-agent-type']`, not as a log line.
+ *
+ * @param entries - Buffer entries to count
+ * @param spilled - Count of entries still in the spill directory
+ * @returns The counters
  */
 export function definitionCaptureStats(entries: readonly BufferEntry[], spilled: number): DefinitionCaptureStats {
   const stats: DefinitionCaptureStats = {

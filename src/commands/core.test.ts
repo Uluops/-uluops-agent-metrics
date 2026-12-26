@@ -306,6 +306,34 @@ describe('Core Commands', () => {
     });
   });
 
+  describe('-p is a hint, not a filter', () => {
+    for (const command of ['extract', 'find', 'compare']) {
+      it(`${command} warns when the agent is in another project, and only then`, async () => {
+        await program.parseAsync(['node', 'test', command, 'fff9999', '-p', '/test/project']);
+        assert.match(harness.stderr.join('\n'), /fff9999 is not in \/test\/project; using the one found in -other-project/);
+        harness.stderr.length = 0;
+        await program.parseAsync(['node', 'test', command, 'fff9999', '-p', '/other/project']);
+        assert.deepStrictEqual(harness.stderr, []);
+      });
+    }
+
+    it('says -p does nothing for a Codex id', async () => {
+      await program.parseAsync(['node', 'test', 'extract', CODEX_AGENT_ID, '-p', '/test/project']);
+      assert.match(harness.stderr.join('\n'), /no effect on Codex agent/);
+    });
+  });
+
+  it('extract -f tracker carries the buffer entry\'s artifacts and their warnings, like buffer list', async () => {
+    appendToBuffer({ ...createTestMetrics(), agent_id: 'def5678' }, {
+      agentName: 'x',
+      artifacts: [{ kind: 'code', kindSource: 'caller', repo: 'r', path: 'gone.ts', role: 'primary', hash: null, hashError: 'missing' }],
+    });
+    await program.parseAsync(['node', 'test', 'extract', 'def5678', '-f', 'tracker']);
+    const row = JSON.parse(harness.stdout.join('\n'));
+    assert.strictEqual(row.artifacts?.[0]?.path, 'gone.ts');
+    assert.match(harness.stderr.join('\n'), /def5678: target gone\.ts has no hash: missing/);
+  });
+
   describe('F7: extract name write-back', () => {
     const TEST_BUFFER_CONFIG = {
       bufferPath: path.join(TEST_DIR, '.claude', 'agent-metrics-buffer.jsonl'),
@@ -364,6 +392,7 @@ describe('Core Commands', () => {
       assert.strictEqual(parsed.length, 1);
       assert.strictEqual(parsed[0].agent_id ?? parsed[0].agentId ?? 'abc1234', 'abc1234');
       assert.ok(harness.stderr.join('\n').includes('nosuchagent0'), 'the missing id must be named on stderr');
+      assert.strictEqual(process.exitCode, 1, 'a batch that lost an id must not exit 0');
     });
 
     it('F7: --agent-names a,b writes names back for a two-agent batch', async () => {

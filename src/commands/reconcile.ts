@@ -8,10 +8,10 @@
  * uluops-specifications/.../01-reconcile-run-expect-command-spec-v0_1_0.md.
  */
 
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { queryBuffer } from '../buffer.js';
 import { formatBufferList } from '../display/formatters.js';
-import { filterByProjectPath } from './shared.js';
+import { filterByProjectPath, invalidRunToken, parseRunToken } from './shared.js';
 
 type ReconcileFormat = 'text' | 'json';
 type ReconcileStatus = 'exact' | 'over' | 'shortfall';
@@ -40,8 +40,11 @@ export function registerReconcileCommands(program: Command): void {
     .option('--run <token>', 'Orchestrator run token (exact match, lowercased like buffer list)')
     .option('--expect <n>', 'Expected agent count, positive integer')
     .option('-p, --project <path>', 'Additionally require project_path partial match (parity with buffer list -p)')
-    .option('-f, --format <format>', 'Output format: text, json', 'text')
+    .addOption(new Option('-f, --format <format>', 'Output format').choices(['text', 'json']).default('text'))
     .option('-a, --all', 'Include expired entries')
+    // Commander exits 1 on its own usage errors (unknown option, missing value, bad choice),
+    // which here means "the run lost an agent". --help keeps its 0.
+    .exitOverride((err) => { process.exit(err.exitCode === 0 ? 0 : 2); })
     .action((options: {
       run?: string;
       expect?: string;
@@ -57,13 +60,20 @@ export function registerReconcileCommands(program: Command): void {
         process.exit(2);
       }
 
-      const expected = parseInt(options.expect ?? '', 10);
-      if (options.expect === undefined || isNaN(expected) || expected <= 0) {
+      const runId = parseRunToken(options.run);
+      if (runId === null) {
+        console.error(invalidRunToken(options.run));
+        process.exit(2);
+      }
+
+      // The whole value must be digits: parseInt reads `1O` and `3.9` as 1 and 3, and a
+      // mistyped count then passes as over-collection (run #25).
+      const expected = /^\d+$/.test(options.expect ?? '') ? Number(options.expect) : NaN;
+      if (!Number.isSafeInteger(expected) || expected <= 0) {
         console.error(`Invalid --expect: '${options.expect ?? ''}'. Expected a positive integer.`);
         process.exit(2);
       }
 
-      const runId = options.run.toLowerCase();
       let entries = queryBuffer({ runId, includeExpired: options.all });
       entries = filterByProjectPath(entries, options.project);
 
@@ -94,13 +104,13 @@ export function registerReconcileCommands(program: Command): void {
       if (status === 'shortfall') {
         console.error('');
         console.error(`SHORTFALL: ${shortfall} agent${shortfall === 1 ? '' : 's'} expected but not attributed to this run.`);
-        console.error('Likely cause: a dropped [run:] tag (ADR-0004 §Consequences).');
+        console.error("Likely cause: a missing [run:] tag, or one that is not on the prompt's first non-blank line (required since 0.15.0).");
         process.exit(1);
       }
 
       if (status === 'over') {
         console.error('');
-        console.error(`Over-collection: ${attributed} agents attributed, ${expected} expected. Benign per ADR-0004 (bounded to one project, never mis-attribution).`);
+        console.error(`Over-collection: ${attributed} agents attributed, ${expected} expected. Usually benign: every one of them carried this run's tag. Check that --expect counts every agent and that the token was not reused.`);
       }
 
       // exact/over: return normally — matches the buffer.ts/core.ts convention

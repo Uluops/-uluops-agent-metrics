@@ -4,7 +4,7 @@
  * Tests for extracting metrics from Claude Code agent JSONL files.
  */
 
-import { describe, it, before, after, beforeEach } from 'node:test';
+import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';

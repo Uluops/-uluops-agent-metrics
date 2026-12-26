@@ -18,7 +18,7 @@ export interface TokenUsage {
  * Aggregated token metrics across all messages in an agent session
  */
 export interface TokenMetrics {
-  /** Base input tokens (non-cached) */
+  /** Input tokens as the harness reports them. Claude Code: non-cached only. Codex: gross, including `cached_input`. */
   input: number;
   /** Output tokens generated */
   output: number;
@@ -43,7 +43,8 @@ export interface TokenMetrics {
    * `per-response`: each API response once, keyed by `message.id`, then `requestId`, then the
    * line itself; the last repeat wins. Absent: an older figure summed per transcript line,
    * which counts a response once per content block (~2x on tool-heavy agents). Never sent to
-   * the Tracker: its `agents[]` schema is strict, and the cutover is recorded instead (spec G3).
+   * the Tracker: its `agents[]` schema has no such field and strips it, without an error; the
+   * cutover is recorded instead (spec G3).
    */
   counting?: 'per-response';
 }

@@ -24,10 +24,9 @@ export function formatBufferStatus(title: string, stats: BufferStats): string {
   lines.push('═'.repeat(50));
   lines.push('');
   lines.push(`Total entries:     ${s.totalEntries}`);
-  lines.push(`Valid entries:     ${s.validEntries}`);
+  lines.push(`Unexpired entries: ${s.validEntries}`);
   lines.push(`Expired entries:   ${s.expiredEntries} (eligible for GC on next capture)`);
   lines.push(`Unique sessions:   ${s.uniqueSessions}`);
-  lines.push(`Unique agents:     ${s.uniqueAgents}`);
   lines.push(`Buffer size:       ${(s.bufferSizeBytes / 1024).toFixed(1)} KB`);
   lines.push('');
   if (s.oldestEntry) {
@@ -72,7 +71,7 @@ export function formatBufferList(entries: BufferEntry[]): string {
   lines.push('─'.repeat(100));
 
   for (const entry of entries) {
-    const agentName = (entry.agent_name || projectName(entry.project_path) || entry.agent_id)
+    const agentName = displayName(entry)
       .slice(0, 25)
       .padEnd(25);
     const duration = entry.metrics.duration_formatted.padEnd(8);
@@ -114,7 +113,7 @@ export function formatBufferSession(sessionId: string, entries: BufferEntry[]): 
   let totalTokens = 0;
 
   for (const entry of entries) {
-    const agentName = (entry.agent_name || 'unknown').padEnd(25);
+    const agentName = displayName(entry).padEnd(25);
     const dur = entry.metrics.duration_formatted.padEnd(8);
     const tok = formatTokens(entry.metrics.tokens.total_effective).padEnd(8);
     lines.push(`${entry.agent_id}  │  ${agentName}  │  ${dur}  │  ${tok}`);
@@ -132,12 +131,6 @@ export function formatBufferSession(sessionId: string, entries: BufferEntry[]): 
   return lines.join('\n');
 }
 
-/**
- * Format recent metrics report as a table with totals.
- *
- * @param entries - Buffer entries to display
- * @returns Formatted table string
- */
 /**
  * Compute cache hit rate as a percentage.
  * Formula: cache_read / (cache_read + cache_creation + input) * 100
@@ -159,10 +152,19 @@ function projectName(projectPath: string | undefined): string {
 }
 
 /**
+ * The name column. A nameless agent shows its project in parentheses, so a directory cannot be
+ * read as an agent's name; `--agent-name` matches stored names only and will not find it.
+ */
+function displayName(entry: BufferEntry): string {
+  const project = projectName(entry.project_path);
+  return entry.agent_name || (project ? `(${project})` : entry.agent_id);
+}
+
+/**
  * Format a single report row for an entry.
  */
 function formatReportRow(entry: BufferEntry, indent: string = ''): string {
-  const name = (entry.agent_name || projectName(entry.project_path) || entry.agent_id).slice(0, 24).padEnd(24);
+  const name = displayName(entry).slice(0, 24).padEnd(24);
   const modelShort = formatModelName(entry.metrics.model).padEnd(10);
   const duration = entry.metrics.duration_formatted.padEnd(8);
   const tokens = formatTokens(entry.metrics.tokens.total_effective).padEnd(8);
@@ -173,9 +175,15 @@ function formatReportRow(entry: BufferEntry, indent: string = ''): string {
   return `${indent}${id}  │  ${name}  │  ${modelShort}  │  ${duration}  │  ${tokens}  │  ${cache}  │  ${tools}`;
 }
 
+/**
+ * Format recent metrics report as a table with totals.
+ *
+ * @param entries - Buffer entries to display
+ * @returns Formatted table string
+ */
 export function formatReport(entries: BufferEntry[]): string {
   if (entries.length === 0) {
-    return 'No metrics captured yet.';
+    return 'No metrics captured yet. Metrics are captured by the SubagentStop hook: run `npx @uluops/setup`, or see "Setup" in the README. `agent-metrics list` reads transcripts without it.';
   }
 
   const lines: string[] = [];

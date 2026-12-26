@@ -107,3 +107,11 @@ alternative (B, runtime fetch) get serious consideration.
 - Issue PRA-FRA — `STR-ACC/M` (`22 hardcoded AGENT_PATTERNS superseded by explicit tag system`)
 - Issue PRA-FRA — `STR-INV/I` (`AGENT_PATTERNS classified INTENTIONAL — two-tier detection is deliberate`)
 - Version: introduced in v0.4.0
+
+## Amendment, 2026-12-26 (0.15.0, tracker 104a3407)
+
+A tag counts only on the first non-blank line of the task text, not anywhere in the first user
+message as the Decision above has it. A tag quoted later in a prompt (an argument value, a
+finding, a pasted report) was credited as the caller's own. Under Claude Code's Workflow tool
+the task text sits below a harness header, sometimes in the second user message, and the hook
+reads it there. See the ADR-0004 amendment for the measurement.

@@ -17,7 +17,7 @@
  *   }
  *
  * Output (stdout):
- *   { "decision": "approve" }  // Always approve, we're just capturing metrics
+ *   { "decision": "approve" }  // SubagentStop only; every other event prints nothing
  */
 
 import * as fs from 'node:fs';
@@ -234,8 +234,8 @@ export async function getFirstUserMessageContent(transcriptPath: string): Promis
 /**
  * Pattern for explicit agent tag: [agent:name]
  *
- * The tag is the sole detection signal; workflow commands emit it on every
- * agent invocation. Direct user invocations may include it manually.
+ * The tag wins over the harness-reported `agent_type`, which is the fallback for an
+ * untagged agent. It counts only on the task text's {@link tagLine}.
  *
  * Example: "[agent:code-validator] Validate code quality..."
  */
@@ -255,8 +255,8 @@ export function extractExplicitAgentTag(content: string): string | null {
 /**
  * Pattern for explicit run tag: [run:token]
  *
- * Minted by an orchestrator (e.g. the pdl-executor skill) and emitted in the
- * first user message of every agent prompt in a run, alongside [agent:name].
+ * Minted by an orchestrator (e.g. the pdl-executor skill) and emitted on the
+ * first line of every agent prompt in a run, alongside [agent:name].
  * Its own namespace/grammar: identifiers, not names — a leading digit is
  * permitted (a wider grammar than EXPLICIT_AGENT_TAG_PATTERN, since a token
  * segment may begin with a hex/numeric char, e.g. a session-id prefix). Total
@@ -282,7 +282,7 @@ export function extractRunTag(content: string): string | null {
 }
 
 /**
- * Detect the run token from the first user message in a transcript.
+ * Detect the run token from the first line of a transcript's task text.
  *
  * Convenience helper mirroring detectAgentName for symmetry/testing. The hot
  * path in handleHook uses the single-read form (getFirstUserMessageContent
@@ -301,11 +301,11 @@ export async function detectRunToken(transcriptPath: string): Promise<string | n
 }
 
 /**
- * Detect agent name from the first user message in transcript.
+ * Detect the tagged agent name from a transcript's task text.
  *
- * Detection is explicit-tag-only: the first user message must contain
- * `[agent:name]`. Untagged invocations return null and the consumer falls
- * back to the project name or agent ID.
+ * The first non-blank line of the task text must contain `[agent:name]`; a tag on a later
+ * line is ordinary text. Returns null when untagged. The hook then falls back to the
+ * harness-reported `agent_type`, which this function does not see.
  *
  * See docs/decisions/0001-explicit-tag-detection.md for the rationale.
  *
@@ -545,14 +545,11 @@ export async function handleHook(
       { targetFile: deps.targetFile },
     );
 
-    // Write to buffer. A null return means appendToBuffer skipped the write
-    // under lock contention (buffer.ts already wrote its own "Could not
-    // acquire lock … skipping" warning) — do not follow it with a
-    // capture-success summary, which would claim a capture that didn't
-    // happen. TODO: if the null-vs-throw contention convention (84d49989)
-    // later flips appendToBuffer to throwing LockAcquisitionError instead of
-    // returning null, this becomes a `catch (LockAcquisitionError)` around
-    // the call below rather than a null check.
+    // Write to buffer. Lock contention is not a failure here: the entry is spilled to its
+    // own file and returned (0.12.0). A null return means the spill write failed too, so
+    // nothing was captured; buffer.ts has already warned. Do not follow it with a
+    // capture-success summary. (Until 0.15.0 a TODO here asked whether contention should
+    // return null or throw, 84d49989. The spill settled it: contention does neither.)
     const appended = doAppendToBuffer(metrics, {
       agentName: agentName || undefined,
       projectPath: input.cwd,
@@ -675,10 +672,9 @@ export async function readStdin(
  * Main entry point
  */
 async function main(): Promise<void> {
-  let inputData = '';
   try {
     // Read input from stdin
-    inputData = await readStdin();
+    const inputData = await readStdin();
     const parsed: unknown = JSON.parse(inputData || '{}');
 
     // Log payload key names (keys only, never values) so the actually-delivered
@@ -707,15 +703,16 @@ async function main(): Promise<void> {
     // Handle the hook
     const output = await handleHook(input);
 
-    // Write output to stdout
-    console.log(JSON.stringify(output));
+    // Only a payload that says it is a SubagentStop gets a decision. An oversized or late
+    // payload reaches this line as '{}' with its event unknown, and it may have been a
+    // PreToolUse, where approve skips the user's permission prompt (run #25, Austin A1).
+    // Silence is safe for a stop: with no output Claude Code lets the agent finish.
+    if (input.hook_event_name === 'SubagentStop') console.log(JSON.stringify(output));
   } catch (error) {
-    // On any error, approve to not block the agent - format consistently
+    // Report and print no decision: the event is unknown when the payload did not parse, and
+    // testing the raw text for "PreToolUse" missed a payload cut off before that word.
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.error(`[agent-metrics] Hook error: ${errorMessage}`);
-    // Never on PreToolUse, even when its payload failed to parse: there an approve
-    // decision permits the tool call without the user's permission prompt (D67).
-    if (!inputData.includes('PreToolUse')) console.log(JSON.stringify({ decision: 'approve' }));
   }
 }
 
