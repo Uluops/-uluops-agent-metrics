@@ -128,7 +128,10 @@ export interface AgentMetrics {
   prompt_id: string | null;
 
   // Timing
-  /** Start time in ISO 8601 format */
+  /**
+   * Start time in ISO 8601 format. Claude Code: the last user message before the agent's
+   * first reply, not the transcript's first record, which can be older than the agent.
+   */
   start_time: string;
   /** End time in ISO 8601 format */
   end_time: string;

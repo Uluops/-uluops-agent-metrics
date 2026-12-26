@@ -139,7 +139,8 @@ npm uninstall -g @uluops/agent-metrics
 This does not touch `~/.claude/settings.json`. Remove the hook entries you added
 by hand (`SubagentStop`, `SubagentStart`, `PreToolUse`), or Claude Code keeps
 calling a script that is gone. A hook copy in `~/.claude/tools/agent-metrics/`
-also remains (`./install.sh --unlink` removes it, not the settings entries), as do
+also remains (`./install.sh --unlink` removes it, not the settings entries, and keeps
+a copy that `@uluops/setup` has pinned), as do
 the buffer and logs under `~/.claude/`.
 
 ## Usage
@@ -603,7 +604,8 @@ line (see [Where tags are read](#where-tags-are-read-v0150)).
   the `hash` of the content at that moment, and `revisionOf` from the versioned-filename
   convention. It records them in `~/.claude/agent-metrics-targets.jsonl`, keyed by the
   call's `tool_use_id`.
-- **At `SubagentStop`** it reads the subagent's `meta.json` (beside its transcript), whose
+- **At `SubagentStop`** it reads the subagent's `meta.json` (in the session's `subagents/`
+  folder, also when Remote Control hands the hook its mirrored transcript), whose
   `toolUseId` names the spawning call, and attaches that record's artifacts to the buffer
   entry. `-f tracker` emits them as the agent entry's `artifacts`.
 

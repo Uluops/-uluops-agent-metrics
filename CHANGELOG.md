@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-26
+
+### Fixed
+
+- **`start_time`, `duration_ms` and `prompt_id` no longer come from records older than the agent** (tracker f578bc4b). They were read from the transcript's first record. Claude Code can put replayed `queued_command` records before the prompt, with their original timestamps, so a 4 s agent was stored as 44 minutes; those records carry no `promptId`, so `prompt_id` was `null`. The start is now the last user message before the agent's first reply. **What changes for a reader:** the same fields, shorter durations for the affected agents. Rows already in the buffer or the tracker are not corrected; `extract` gives the right value while the transcript exists.
+  - *Measured* against the spawn times the hook recorded for 2,600 agents: the old start was more than 2 s off for 450 (worst 16.7 h), the new one for none (worst 1.1 s).
+  - *Rejected:* the first user message. The Workflow tool can relay the user's request first, with the time it was typed: 150 of the 2,600 were still wrong.
+  - It also feeds the check that decides whether a definition read at stop can be trusted when no spawn was recorded. That check was too strict for the affected agents.
+- **Target hashes were lost in every Remote Control session** (tracker e4ec322c). There the hook joins from a mirror folder, `remote-control/<session>/subagents/`, which has the transcript but no `meta.json`, so each target got `hash: null` with "no meta.json for this agent". It now reads the session's own `subagents/` folder. Not a race, as first suspected: a watched spawn wrote `meta.json` 3 s before the capture.
+- **`./install.sh --unlink` keeps a hook copy that `@uluops/setup` has pinned**, and says so (tracker 21ed3370). It deleted the files and left the settings entry reporting a pin mismatch.
+
 ## [0.15.0] - 2026-12-26
 
 Besides the tag rule, this release resolves the consumer-validate review of it (tracker run #25). Entries marked **exit code** or **output** can affect a script.

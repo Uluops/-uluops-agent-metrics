@@ -28,6 +28,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { acquireLock, releaseLock } from './lock.js';
+import { debug } from './logger.js';
 import { tagLine } from './prompt-tags.js';
 import { pruneJsonl } from './spawns.js';
 import type { TargetArtifact } from './buffer.js';
@@ -209,11 +210,28 @@ export async function handlePreToolUse(
   }
 }
 
-/** `toolUseId` from the subagent's `meta.json`, beside its transcript; or why there is none. */
+/**
+ * The folder holding the subagent's `meta.json`. Under Remote Control the hook can be given
+ * the mirror `<session>/remote-control/<session>/subagents/`, which has a copy of the
+ * transcript and no `meta.json` (Claude Code 2.1.354, e4ec322c); the file is in the
+ * session's own `subagents/`. Waiting would not help: it is written before the transcript.
+ */
+function metaDir(agentTranscriptPath: string): string {
+  const dir = path.dirname(agentTranscriptPath);
+  const parts = dir.split(path.sep);
+  const i = parts.lastIndexOf('remote-control');
+  if (i < 1 || parts[i + 1] !== parts[i - 1]) return dir;
+  return [...parts.slice(0, i), ...parts.slice(i + 2)].join(path.sep);
+}
+
+/** `toolUseId` from the subagent's `meta.json`; or why there is none. */
 export function readMetaToolUseId(agentTranscriptPath: string, agentId: string): { toolUseId?: string; cause?: string } {
-  const meta = path.join(path.dirname(agentTranscriptPath), `agent-${agentId}.meta.json`);
+  const meta = path.join(metaDir(agentTranscriptPath), `agent-${agentId}.meta.json`);
   let raw: string;
-  try { raw = fs.readFileSync(meta, 'utf8'); } catch { return { cause: 'no meta.json for this agent' }; }
+  try { raw = fs.readFileSync(meta, 'utf8'); } catch {
+    debug('no meta.json for this agent', { meta, agentTranscriptPath });
+    return { cause: 'no meta.json for this agent' };
+  }
   try {
     const id = (JSON.parse(raw) as { toolUseId?: unknown }).toolUseId;
     if (typeof id === 'string' && TOOL_USE_ID_PATTERN.test(id)) return { toolUseId: id };

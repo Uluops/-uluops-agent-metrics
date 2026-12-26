@@ -175,7 +175,7 @@ export function resolveDefinition(agentType: string | null | undefined, dirs: re
  *
  * With no spawn record, a stop-time read names the definition that ran only if the file
  * was already settled when the agent started: modified no later than
- * {@link RELOAD_WINDOW_MS} before `startedAtMs` (the transcript's first timestamp).
+ * {@link RELOAD_WINDOW_MS} before `startedAtMs` (the metrics' `start_time`).
  * Otherwise the file may have been reinstalled while the agent ran, and the stop-time
  * read would credit the new version for a run of the old one — omitted as
  * `unverified-at-stop`. Until the review of 2026-10-04 (anxiety-reader F1) the stop-time

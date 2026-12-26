@@ -155,6 +155,38 @@ describe('[target:] tags (D67)', () => {
     assert.strictEqual(findTargets('toolu_absent', targetFile), null);
   });
 
+  it('control: a Remote Control transcript joins through the session folder it mirrors (e4ec322c)', async () => {
+    const f = path.join(work, 'rc.md');
+    fs.writeFileSync(f, 'rc');
+    const prompt = `[target:docs:${f}]`;
+    await handlePreToolUse({ tool_name: 'Agent', tool_use_id: 'toolu_rc', prompt, cwd: work }, { targetFile });
+    // Claude Code 2.1.354: <session>/subagents holds the transcript and meta.json;
+    // <session>/remote-control/<session>/subagents holds a copy of the transcript only.
+    const session = path.dirname(TRANSCRIPTS);
+    const id = path.basename(session);
+    for (const nested of ['', path.join('workflows', 'wf_1')]) {
+      const real = path.join(TRANSCRIPTS, nested);
+      const mirror = path.join(session, 'remote-control', id, 'subagents', nested);
+      fs.mkdirSync(real, { recursive: true });
+      fs.mkdirSync(mirror, { recursive: true });
+      const source = transcript(A1, prompt, null);
+      fs.writeFileSync(path.join(real, `agent-${A1}.meta.json`), JSON.stringify({ toolUseId: 'toolu_rc' }));
+      const mirrored = path.join(mirror, `agent-${A1}.jsonl`);
+      fs.copyFileSync(source, mirrored);
+      await handleHook(
+        { agent_transcript_path: mirrored, agent_id: A1, agent_type: 'general-purpose', cwd: work },
+        { targetFile, waitForStable: async () => ({ stable: true, waitedMs: 0 }) },
+      );
+      assert.strictEqual(readBuffer().find(e => e.agent_id === A1)?.artifacts?.[0]?.hash, sha('rc'), `nested: "${nested}"`);
+      clearAgents([A1]);
+      fs.rmSync(path.join(real, `agent-${A1}.meta.json`));
+    }
+    // Another session's id under remote-control is not this session's mirror.
+    fs.writeFileSync(path.join(TRANSCRIPTS, `agent-${A1}.meta.json`), JSON.stringify({ toolUseId: 'toolu_rc' }));
+    const foreign = path.join(session, 'remote-control', 'other', 'subagents', `agent-${A1}.jsonl`);
+    assert.deepStrictEqual(readMetaToolUseId(foreign, A1), { cause: 'no meta.json for this agent' });
+  });
+
   it('a stop with no tag and no record adds nothing', async () => {
     const out = await artifactsAtStop({ firstMessage: 'plain prompt', agentTranscriptPath: transcript(A1, 'plain', null), agentId: A1, cwd: work }, { targetFile });
     assert.deepStrictEqual(out, {});

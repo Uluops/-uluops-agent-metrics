@@ -142,6 +142,16 @@ interface ResponseUsage {
 /** Mutable accumulators used during JSONL parsing */
 interface MetricsAccumulator {
   firstMessage: RawAgentMessage | null;
+  /**
+   * The user message the agent started on: the last one before its first reply (f578bc4b).
+   * Not the first record: Claude Code can replay `queued_command` attachments ahead of the
+   * prompt with their original timestamps. Not the first user message either: the Workflow
+   * tool can relay the user's request, also with its own time, before the computed task.
+   * A reply counts only once a user message was seen, because a fork's transcript opens
+   * with the parent's tool call.
+   */
+  startMessage: RawAgentMessage | null;
+  replied: boolean;
   lastMessage: RawAgentMessage | null;
   models: Set<string>;
   lineCount: number;
@@ -159,6 +169,8 @@ interface MetricsAccumulator {
 function createAccumulator(): MetricsAccumulator {
   return {
     firstMessage: null,
+    startMessage: null,
+    replied: false,
     lastMessage: null,
     models: new Set(),
     lineCount: 0,
@@ -282,6 +294,8 @@ function processMessage(acc: MetricsAccumulator, message: RawAgentMessage): void
 
   if (!acc.firstMessage) acc.firstMessage = message;
   acc.lastMessage = message;
+  if (message.type === 'user' && !acc.replied) acc.startMessage = message;
+  else if (message.type === 'assistant' && acc.startMessage) acc.replied = true;
 
   if (message.message?.model) {
     acc.models.add(message.message.model);
@@ -308,7 +322,8 @@ function buildMetrics(acc: MetricsAccumulator): AgentMetrics {
   }
   const first = acc.firstMessage;
   const last = acc.lastMessage;
-  const durationMs = calculateDuration(first.timestamp, last.timestamp);
+  const start = acc.startMessage ?? first;
+  const durationMs = calculateDuration(start.timestamp, last.timestamp);
 
   let input = 0, output = 0, cacheCreation = 0, cacheRead = 0, conflicts = 0, regressions = 0;
   for (const r of acc.responses.values()) {
@@ -329,8 +344,8 @@ function buildMetrics(acc: MetricsAccumulator): AgentMetrics {
     git_branch: first.gitBranch,
     cwd: first.cwd,
     claude_code_version: first.version,
-    prompt_id: typeof first.promptId === 'string' ? first.promptId : null,
-    start_time: first.timestamp,
+    prompt_id: typeof start.promptId === 'string' ? start.promptId : null,
+    start_time: start.timestamp,
     end_time: last.timestamp,
     duration_ms: durationMs,
     duration_formatted: formatDuration(durationMs),
