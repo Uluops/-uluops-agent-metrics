@@ -33,6 +33,7 @@ import { defaultSpawnPath, findSpawn, recordSpawn } from './spawns.js';
 import type { BufferDefinition } from './buffer.js';
 import { readJsonlLines } from './jsonl.js';
 import { artifactsAtStop, handlePreToolUse } from './targets.js';
+import { tagLine, WORKFLOW_REQUEST_HEADER, WORKFLOW_TASK_HEADER } from './prompt-tags.js';
 
 interface HookInput {
   session_id: string;
@@ -143,11 +144,27 @@ export function extractAgentIdFromPath(transcriptPath: string): string | null {
   return match?.[1] ?? null;
 }
 
+/** Message content as text: a string as it is, or the text blocks one per line. */
+function promptText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((block: unknown) => (block as { text?: unknown } | null)?.text)
+    .filter((text): text is string => typeof text === 'string')
+    .join('\n');
+}
+
 /**
- * Read the first user message content from a transcript file.
+ * Read the task prompt (the first user message) from a transcript file.
+ *
+ * Claude Code's Workflow tool can send two messages before the agent answers: the user's
+ * request, relayed, then the computed task. The task is the prompt, so it is returned.
+ *
+ * Block content is joined as text, one block per line. It used to be returned as JSON,
+ * where a line break is the two characters `\n` and the whole prompt reads as one line.
  *
  * @param transcriptPath - Path to the agent transcript file (may start with ~)
- * @returns The content of the first user message, or null if not found
+ * @returns The prompt text, or null if not found
  */
 export async function getFirstUserMessageContent(transcriptPath: string): Promise<string | null> {
   const expandedPath = transcriptPath.replace(/^~/, os.homedir());
@@ -157,6 +174,7 @@ export async function getFirstUserMessageContent(transcriptPath: string): Promis
   }
 
   let malformedLineCount = 0;
+  let relayedRequest: string | null = null;
 
   // Reports the malformed-line count exactly once, on whichever exit path is
   // taken. Extracted because the loop below can exit via an early `return`
@@ -182,11 +200,15 @@ export async function getFirstUserMessageContent(transcriptPath: string): Promis
 
         // Return content of first user message (the task prompt)
         if (data.type === 'user' && data.message?.content) {
+          const content = promptText(data.message.content);
+          if (relayedRequest === null && content.startsWith(WORKFLOW_REQUEST_HEADER)) {
+            relayedRequest = content; // the computed task should be the next user message
+            continue;
+          }
           reportMalformedIfAny();
-          return typeof data.message.content === 'string'
-            ? data.message.content
-            : JSON.stringify(data.message.content);
+          return relayedRequest === null || content.startsWith(WORKFLOW_TASK_HEADER) ? content : relayedRequest;
         }
+        if (relayedRequest !== null && data.type === 'assistant') break;
       } catch {
         // Expected: transcript lines may be truncated or malformed; skip and continue
         malformedLineCount++;
@@ -206,7 +228,7 @@ export async function getFirstUserMessageContent(transcriptPath: string): Promis
     });
   }
 
-  return null;
+  return relayedRequest;
 }
 
 /**
@@ -220,13 +242,13 @@ export async function getFirstUserMessageContent(transcriptPath: string): Promis
 export const EXPLICIT_AGENT_TAG_PATTERN = /\[agent:([a-z][a-z0-9-]*)\]/i;
 
 /**
- * Extract agent name from an explicit `[agent:name]` tag in content.
+ * Extract agent name from an explicit `[agent:name]` tag on the prompt's first line.
  *
- * @param content - The text content to search
+ * @param content - The whole prompt; only its tagLine is searched
  * @returns The extracted agent name (lowercased), or null if no tag found
  */
 export function extractExplicitAgentTag(content: string): string | null {
-  const match = content.match(EXPLICIT_AGENT_TAG_PATTERN);
+  const match = tagLine(content).match(EXPLICIT_AGENT_TAG_PATTERN);
   return match?.[1]?.toLowerCase() ?? null;
 }
 
@@ -249,13 +271,13 @@ export function extractExplicitAgentTag(content: string): string | null {
 export const RUN_TAG_PATTERN = /\[run:([a-z0-9][a-z0-9-]{2,63})\]/i;
 
 /**
- * Extract the run token from an explicit `[run:token]` tag in content.
+ * Extract the run token from an explicit `[run:token]` tag on the prompt's first line.
  *
- * @param content - The text content to search
+ * @param content - The whole prompt; only its tagLine is searched
  * @returns The extracted run token (lowercased), or null if no tag found
  */
 export function extractRunTag(content: string): string | null {
-  const match = content.match(RUN_TAG_PATTERN);
+  const match = tagLine(content).match(RUN_TAG_PATTERN);
   return match?.[1]?.toLowerCase() ?? null;
 }
 

@@ -963,7 +963,8 @@ Review the spec. [run:my-project-review-31948701-01] [target:spec:specs/foo-spec
 
 `<kind>` is one of `spec plan code test docs design definition data config analysis`;
 `<path>` is a file or directory, absolute or relative to the session's working directory,
-and runs to the closing `]`. Several tags are allowed (up to 50).
+and runs to the closing `]`. Several tags are allowed (up to 50), all on the prompt's first
+line (see [Where tags are read](#where-tags-are-read-v0150)).
 
 - **At `PreToolUse` on the Agent tool**, before the subagent exists, the hook declares each
   tag with `@uluops/sdk-core`'s `describeArtifact`: canonical `repo`, repo-relative `path`,
@@ -1010,8 +1011,8 @@ dispatches on `hook_event_name`):
 
 ### Agent Detection
 
-The hook detects the agent name from an explicit tag in the first user
-message of the transcript:
+The hook detects the agent name from an explicit tag on the first line of
+the prompt:
 
 ```text
 [agent:code-validator] Validate code quality on this directory
@@ -1036,11 +1037,23 @@ nameless captures become name-complete for subsequent queries.
 See `docs/decisions/0001-explicit-tag-detection.md` for the rationale
 (hardcoded name enumeration was removed in v0.4.0).
 
+### Where tags are read (v0.15.0)
+
+`[agent:]`, `[run:]` and `[target:]` count only on the **first non-blank line** of the prompt.
+A tag on a later line is text: an argument value, a pasted finding or a quoted report can
+contain one without declaring anything. The tags need not start the line.
+
+Claude Code's Workflow tool puts a header above each prompt, and may send the user's request
+as a separate message first. The hook reads the first line of the task under the header, and
+never the relayed request. The headers are undocumented Claude Code text (seen in 2.1.316 and
+2.1.354). If they change, Workflow agents lose their tags, and `reconcile --run` reports the
+shortfall.
+
 ### Run-Scoped Attribution (v0.8.0)
 
 To attribute token metrics to a *specific pipeline run* — not every agent in a
 rolling time window — an orchestrator mints a **run token** and emits it as a
-second tag `[run:<token>]` in the first user message, alongside `[agent:name]`:
+second tag `[run:<token>]` on the prompt's first line, alongside `[agent:name]`:
 
 ```text
 [agent:code-validator] [run:my-project-ship-31948701-01] Validate this directory
@@ -1052,7 +1065,7 @@ vocabulary spans three layers, all referring to the same token:
 
 | Layer | Form | Where |
 |-------|------|-------|
-| Prompt tag | `[run:<token>]` | first user message (what the orchestrator emits) |
+| Prompt tag | `[run:<token>]` | first line of the prompt (what the orchestrator emits) |
 | Buffer field | `run_id` | `BufferEntry` / `-f json` output |
 | Query | `--run <token>` (CLI) / `queryBuffer({ runId })` (API) | selection |
 

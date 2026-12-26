@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-26
+
+### Changed
+
+- **`[agent:]`, `[run:]` and `[target:]` are read only from the prompt's first non-blank line** (tracker 104a3407). The whole prompt was searched before, so a tag quoted in an argument value, a finding or a pasted report counted as the caller's own. **What breaks:** a prompt that puts a tag on a later line loses it, with no error. Move the tag to the first line; `reconcile --run` reports a missing `[run:]`.
+  - *Measured* by replaying 0.14.0 and this version over all 5,417 retained subagent transcripts (2026-12-26). The 2,334 Agent-tool agents read the same. Of the 3,083 Workflow-tool agents, 45 lose a `run_id` they had only because their prompt quoted another agent's report, 358 gain their tags (below), and the rest read the same. Buffer rows already written are not changed.
+  - *Rejected:* reading only a run of tags at the very start. Hand-written prompts, this README's example included, put the tags after a sentence.
+- **`getFirstUserMessageContent` returns block content as text**, one block per line. It returned JSON, where a line break is `\n` and the whole prompt reads as one line.
+
+### Fixed
+
+- **Workflow-tool agents whose task arrives in the second message had no `agent_name` tag or `run_id`.** Claude Code can relay the user's request first and send the computed task after it. The hook read only the relay. It now reads the task, and never takes a tag from the relayed request.
+
 ## [0.14.0] - 2026-11-27
 
 ### Added

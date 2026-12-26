@@ -1,7 +1,7 @@
 /**
  * Hand-path artifact declarations (effectiveness-analytics spec D40, D67; checklist P4-4).
  *
- * A prompt that carries `[target:<kind>:<path>]` names what the spawned agent reviews.
+ * A prompt whose first line carries `[target:<kind>:<path>]` names what the spawned agent reviews.
  * The artifact's hash must be the revision **at spawn** (D15), and the only hook that
  * sees the prompt before the subagent starts is `PreToolUse` on the Agent tool. The
  * 2026-11-27 probe (Claude Code 2.1.316) found that `SubagentStart` carries no
@@ -28,6 +28,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { acquireLock, releaseLock } from './lock.js';
+import { tagLine } from './prompt-tags.js';
 import { pruneJsonl } from './spawns.js';
 import type { TargetArtifact } from './buffer.js';
 
@@ -63,11 +64,11 @@ export function defaultTargetPath(): string {
   return path.join(os.homedir(), '.claude', 'agent-metrics-targets.jsonl');
 }
 
-/** Every distinct `[target:]` tag in `content`, in order, capped at {@link MAX_TARGETS}. */
+/** Every distinct `[target:]` tag on the prompt's {@link tagLine}, in order, capped at {@link MAX_TARGETS}. */
 export function extractTargetTags(content: string): TargetTag[] {
   const out: TargetTag[] = [];
   const seen = new Set<string>();
-  for (const m of content.matchAll(TARGET_TAG_PATTERN)) {
+  for (const m of tagLine(content).matchAll(TARGET_TAG_PATTERN)) {
     const kind = (m[1] ?? '').toLowerCase();
     const p = (m[2] ?? '').trim();
     if (!p) continue;
@@ -180,7 +181,7 @@ export interface PreToolUseInput {
 
 /**
  * PreToolUse on the Agent tool (D67). Records the spawn-time declarations for every
- * `[target:]` tag in the prompt. Returns what it recorded, for tests; the hook prints
+ * `[target:]` tag on the prompt's first line. Returns what it recorded, for tests; the hook prints
  * nothing, because any PreToolUse output with a decision would change whether the
  * call is permitted.
  */

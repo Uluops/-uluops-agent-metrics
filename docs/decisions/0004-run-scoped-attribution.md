@@ -205,3 +205,11 @@ orchestrator concept the hook cannot observe.
   (findings CMP-1, A1, A11).
 - Related: ADR-0001 (explicit-tag-only detection) — the tag channel and the
   missed-tag failure mode this decision inherits.
+
+## Amendment, 2026-12-26 (0.15.0, tracker 104a3407)
+
+The hook no longer searches the whole first user message. All tags are read from the first
+non-blank line of the task text (`src/prompt-tags.ts`), because a tag quoted later in the
+prompt was credited as the caller's: 45 retained agents carried a `run_id` taken from a report
+pasted into their prompt. Under Claude Code's Workflow tool the task text sits below a harness
+header, sometimes in the second user message, and the hook follows it there.
